@@ -10,8 +10,7 @@ examples/basic/
 ├── package.json             "test": "node --test"; @ticket-gate/engine pinned exactly
 ├── src/sum.mjs              the code under review
 ├── test/sum.test.mjs        its tests
-├── tickets/phase-1.md       the DoD checkboxes, one "## <ID> <title>" section per ticket
-├── tickets/T-1.md           ticket T-1's contract (dod.contract: tickets/{id}.md)
+├── tickets/phase-1.md       the DoD checkboxes
 └── .claude/settings.json    runs the Stop and PreToolUse hooks in Claude Code
 ```
 
@@ -41,7 +40,7 @@ echo "export const double = (n) => sum(n, n);" >> src/sum.mjs
 `ticket-gate verify --dry-run` prints the plan and the review map without running anything:
 
 ```
-Branch touches 1 path(s).
+Branch touches 1 path(s) since c1146d5.
 
   RUN    node --check src/sum.mjs   (selected by when)
   RUN    npm test   (selected by when)
@@ -51,12 +50,12 @@ Branch touches 1 path(s).
 **HUMAN** - a person reads every line
 - none
 
-**GATED (core logic: mutation gate)** - a person reads only what a gate flags
+**GATED** - a person reads only what a gate flags
 - `src/sum.mjs` +1 -0 - src library code: covered by test
 ...
 ```
 
-Change only `tickets/T-1.md` and both steps disappear: no `when` matches a Markdown file.
+Change only `tickets/phase-1.md` and both steps disappear: no `when` matches a Markdown file.
 
 ### 2. Verify
 
@@ -73,14 +72,14 @@ npm test: ℹ pass 2 (0m01s)
 
 #### Review map (base c1146d5)
 ...
-verify:ticket OK.
+ticket-gate verify: OK.
 ````
 
 Run it again with no change and both steps show `REUSE`: their inputs have the same digest as the last green run.
 
 ### 3. Let the Stop hook judge "done"
 
-Tick the first box under `## T-1` in `tickets/phase-1.md`. That is the agent saying the ticket is done. The Stop hook then
+Tick the first box in `tickets/phase-1.md`. That is the agent saying the ticket is done. The Stop hook then
 decides whether the agent may finish:
 
 | State | Stop hook |
@@ -89,7 +88,6 @@ decides whether the agent may finish:
 | Box ticked, no receipt | blocks: `No verification receipt exists.` |
 | Box ticked, receipt green and written for this exact tree | approves |
 | Box ticked, a file changed after `verify` | blocks: `The verification receipt is stale` |
-| `Release notes reviewed (human)` ticked | blocks: a `(human)` bullet is never an agent's to tick |
 
 You can call the hook by hand, the way Claude Code does:
 
@@ -117,7 +115,7 @@ See [`gate.config.mjs`](gate.config.mjs). Its comments explain each key. The ful
 
 - **`steps`**: `lint` runs when `src/**` changes. `test` runs when the source, the tests or `package.json` change. Both
   may reuse an earlier green result, and a change to a `*.md` file never invalidates it.
-- **`reviewMap.rules`**: a changed dependency, an added `eval(`, or the gate config itself goes to HUMAN. `src/` is GATED,
-  because the tests cover it. Tests and Markdown are MACHINE. A path no rule matches is HUMAN.
-- **`dod`**: the checkboxes live in `tickets/phase-*.md`, and each ticket's contract is `tickets/<ID>.md`.
+- **`reviewMap.rules`**: a changed dependency, an added `eval(`, a test that lost an assertion, or the gate config itself
+  goes to HUMAN. `src/` is GATED, because the tests cover it. Other tests and Markdown are MACHINE. A path no rule matches is HUMAN.
+- **`dod`**: the checkboxes live in `tickets/phase-*.md`.
 - **`pushGuard`**: `main` and `master` can never be pushed to by an agent.

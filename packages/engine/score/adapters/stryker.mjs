@@ -6,20 +6,6 @@ import { join } from 'node:path';
 
 import { fail2, git } from '../base.mjs';
 
-export const DISABLE_WITH_REASON =
-  /Stryker\s+disable(?:\s+next-line)?\s+[\w,]+\s*:\s*\S/;
-
-/** Lines of `source` that disable Stryker without a stated reason. */
-export function disablesWithoutReason(source) {
-  const bad = [];
-  source.split('\n').forEach((text, i) => {
-    if (!/Stryker\s+disable/.test(text)) return;
-    const line = text;
-    if (!DISABLE_WITH_REASON.test(line)) bad.push({ line: i + 1 });
-  });
-  return bad;
-}
-
 function runStryker(cmd, args, cwd, label) {
   const r = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
   if (r.status !== 0)
@@ -63,16 +49,15 @@ function addedDisables(root, base, path, isNew) {
 
 /**
  * `branchCmd`: the command (argv) that runs Stryker for the branch, given
- * `--mutate <files>` appended. `packageDir`: the package the files live in.
+ * `--mutate <files>` appended. `packageDir`: the package the files live in (default `.`).
  * `config`: Stryker's config file inside it. `reportPath`: the JSON report,
  * relative to the repo root (and to a base worktree).
  */
-export function stryker({ branchCmd, packageDir, config, reportPath }) {
+export function stryker({ branchCmd, packageDir = '.', config, reportPath }) {
   const rel = (t) =>
     packageDir === '.' ? t : t.slice(`${packageDir}/`.length);
   const forceArg = (force) => (force ? ['--force'] : []);
   return {
-    name: 'stryker',
     reportPath,
     runBranch({ root, files, force }) {
       rmSync(join(root, reportPath), { force: true });
@@ -105,7 +90,6 @@ export function stryker({ branchCmd, packageDir, config, reportPath }) {
       );
       return out;
     },
-    disablesWithoutReason,
     addedDisables,
   };
 }

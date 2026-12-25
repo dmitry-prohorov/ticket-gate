@@ -122,8 +122,7 @@ export function scanEngine(gateDir) {
 }
 
 // A pack file may import only tools/gate/ (engine modules, its own siblings) and node:. Paths
-// are judged as if the pack sat at tools/gate/packs/supabase-next (its in-repo home); in the
-// export the engine is reached as `#engine/<module>`, which counts as an engine import.
+// are judged as if the pack sat at tools/gate/packs/supabase-next.
 export function scanPack(packDir) {
   const found = [];
   const walkAll = (dir) =>
@@ -144,7 +143,7 @@ export function scanPack(packDir) {
       .forEach((line, i) => {
         if (isComment(line)) return;
         for (const spec of specifiersOf(line))
-          if (!spec.startsWith('#engine/') && !allowed(spec, rel))
+          if (!allowed(spec, rel))
             found.push({
               file: `tools/gate/${rel}`,
               line: i + 1,
@@ -314,17 +313,17 @@ test('BT-7 a planted tools/ script path or .claude/.agents path is reported', ()
     ['run pnpm verify:ticket', 'pnpm '],
   ]) {
     const after = plantAndScan({
-      'precheck.mjs': `\nconst cmd = \`${text}\`;\n`,
+      'planted.mjs': `\nconst cmd = \`${text}\`;\n`,
     });
     assert.ok(
       added(after).some(
-        (f) => f.file === 'tools/gate/precheck.mjs' && f.value === value,
+        (f) => f.file === 'tools/gate/planted.mjs' && f.value === value,
       ),
       `${text} not reported`,
     );
   }
   const own = plantAndScan({
-    'precheck.mjs': "\nconst own = 'tools/gate/run.mjs';\n",
+    'planted.mjs': "\nconst own = 'tools/gate/run.mjs';\n",
   });
   assert.deepEqual(added(own), [], 'tools/gate is the engine itself');
 });
@@ -401,7 +400,6 @@ test(
           "const z = await import('../../../../gate.config.mjs');",
           "import { ok } from '../../root.mjs';",
           "import { ok2 } from './tools.mjs';",
-          "import { ok3 } from '#engine/root.mjs';",
           "import fs from 'node:fs';",
           '',
         ].join('\n'),

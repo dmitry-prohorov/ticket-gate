@@ -205,7 +205,8 @@ export async function main() {
       }
     }
   }
-  const why = commandDenial(command, currentBranch(), await loadPushGuard());
+  const guard = await loadPushGuard();
+  const why = commandDenial(command, currentBranch(), guard);
   if (why) deny(why);
   allow();
 }

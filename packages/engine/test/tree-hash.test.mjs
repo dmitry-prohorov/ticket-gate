@@ -72,25 +72,3 @@ test("TH-5 lineCommit: a committed line gives its commit; uncommitted, staged an
   put("src/untracked.txt", "u\n");
   assert.equal(m.lineCommit("src/untracked.txt", 1), null);
 });
-
-test("TH-R1 treeHash({ exclude }) ignores a change under an excluded prefix and moves on any other; the default is unchanged", () => {
-  put("src/new.txt", "hello\n");
-  put("x/a.txt", "one\n");
-  const ex = { exclude: ["x/"] };
-  const before = m.treeHash(ex);
-  const plain = m.treeHash();
-  put("x/a.txt", "two\n");
-  put("x/b/new.txt", "nested\n");
-  assert.equal(m.treeHash(ex), before, "a change under x/ is excluded");
-  assert.notEqual(m.treeHash(), plain, "the default still sees x/");
-  assert.notEqual(m.treeHash(ex), m.treeHash());
-  assert.equal(
-    m.treeEntries(m.baseRef(), ex).some(([p]) => p.startsWith("x/")),
-    false,
-  );
-  // The prefix ends with a slash: a sibling directory sharing the name is not excluded.
-  put("xy/c.txt", "sibling\n");
-  assert.notEqual(m.treeHash(ex), before);
-  rmSync(join(dir, "xy"), { recursive: true });
-  assert.equal(m.treeHash(ex), before);
-});

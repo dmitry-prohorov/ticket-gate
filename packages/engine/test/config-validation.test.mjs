@@ -9,7 +9,6 @@ const mkStep = (id, extra = {}) => ({
   when: true,
   cmd: `run ${id}`,
   why: "why",
-  notRun: "not run",
   summary: () => "ok",
   limitS: 10,
   reuse: { deny: [] },
@@ -21,7 +20,6 @@ const base = (over = {}) => ({
     pg: { health: { step: "db", preflight: () => "a", ready: () => "b" } },
   },
   stopOnRedBefore: "db",
-  dataPaths: { "data/": ["db"] },
   ...over,
 });
 const throws = (cfg, re) => assert.throws(() => defineGate(cfg), re);
@@ -39,14 +37,13 @@ test("GC-2 a duplicate step id throws", () => {
       steps: [mkStep("check"), mkStep("check")],
       stacks: {},
       stopOnRedBefore: "check",
-      dataPaths: {},
     }),
     /duplicate step id "check"/,
   );
 });
 
-test("GC-3 a non-human step without a positive integer limitS throws", () => {
-  for (const limitS of [undefined, 0, 1.5, -1]) {
+test("GC-3 a limitS that is not a positive integer throws", () => {
+  for (const limitS of [0, 1.5, -1]) {
     throws(
       base({
         steps: [mkStep("check", { limitS }), mkStep("db", { stack: "pg" })],
@@ -56,36 +53,19 @@ test("GC-3 a non-human step without a positive integer limitS throws", () => {
   }
 });
 
-test("GC-4 a non-human step without reuse throws", () => {
+test("GC-4 a step defaults to no reuse; a malformed reuse throws", () => {
+  const g = defineGate(base({ steps: [mkStep("check", { reuse: undefined }), mkStep("db", { stack: "pg" })] }));
+  assert.equal(g.steps[0].reuse, false);
   throws(
-    base({
-      steps: [
-        mkStep("check", { reuse: undefined }),
-        mkStep("db", { stack: "pg" }),
-      ],
-    }),
+    base({ steps: [mkStep("check", { reuse: {} }), mkStep("db", { stack: "pg" })] }),
     /reuse must be false/,
-  );
-  assert.doesNotThrow(() =>
-    defineGate(
-      base({
-        steps: [
-          mkStep("check", { reuse: false }),
-          mkStep("db", { stack: "pg" }),
-        ],
-      }),
-    ),
   );
 });
 
-test("GC-5 an unknown step id in stopOnRedBefore, stacks or dataPaths throws", () => {
+test("GC-5 an unknown step id in stopOnRedBefore or stacks throws", () => {
   throws(
     base({ stopOnRedBefore: "sed" }),
     /stopOnRedBefore: unknown step id "sed"/,
-  );
-  throws(
-    base({ dataPaths: { "x/": ["sed"] } }),
-    /dataPaths\["x\/"\]: unknown step id "sed"/,
   );
   const health = { preflight: () => "a", ready: () => "b" };
   throws(
@@ -108,30 +88,6 @@ test("GC-5 an unknown step id in stopOnRedBefore, stacks or dataPaths throws", (
     /reset\.satisfiedBy: unknown step id/,
   );
   throws(reset({ before: ["sed"] }), /reset\.before: unknown step id/);
-  throws(
-    reset({ note: { steps: ["sed"], text: () => "" } }),
-    /reset\.note\.steps: unknown step id/,
-  );
-});
-
-test("GC-6 a human step with reuse or limitS throws", () => {
-  const human = (extra) =>
-    base({
-      steps: [
-        mkStep("check"),
-        mkStep("db", { stack: "pg" }),
-        {
-          ...mkStep("manual"),
-          human: true,
-          limitS: undefined,
-          reuse: undefined,
-          ...extra,
-        },
-      ],
-    });
-  throws(human({ limitS: 10 }), /a human step has no reuse or limitS/);
-  throws(human({ reuse: false }), /a human step has no reuse or limitS/);
-  assert.doesNotThrow(() => defineGate(human({})));
 });
 
 test("GC-7 a step naming an undefined stack throws", () => {
@@ -161,11 +117,7 @@ test("GC-8 an empty pushGuard.protected is rejected", () => {
 });
 
 test("GC-9 an empty dod.files is rejected", () => {
-  const dod = (over = {}) => ({
-    files: ["docs/phase-*.md"],
-    contract: "docs/contracts/{id}.md",
-    ...over,
-  });
+  const dod = (over = {}) => ({ files: ["docs/phase-*.md"], ...over });
   assert.doesNotThrow(() => defineGate(base({ dod: dod() })));
   throws(base({ dod: dod({ files: [] }) }), /dod\.files/);
   throws(base({ dod: dod({ files: [3] }) }), /dod\.files/);

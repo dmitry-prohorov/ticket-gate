@@ -12,12 +12,11 @@ import { REPO, repoFiles } from './repo-files.mjs';
 
 const ALLOWED = [
   /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.gitignore|LICENSE|README\.md|CHANGELOG\.md|TODO\.md)$/,
-  /^docs\/(why|getting-started|configuration)\.md$/,
+  /^docs\/configuration\.md$/,
   /^examples\/[a-z0-9-]+\/.+/,
   /^\.vscode\/settings\.json$/,
   /^packages\/(engine|supabase-next|react)\/.+/,
   /^scripts\/[^/]+\.mjs$/,
-  /^mutation-registry\/.+\.json$/,
   /^test\/[^/]+\.mjs$/,
   /^\.github\/workflows\/(publish|ci)\.yml$/,
 ];
@@ -26,7 +25,7 @@ const ALLOWED = [
 const FORBIDDEN = [
   [/^gate\.config\.mjs$/, 'a project gate.config.mjs belongs to the consumer'],
   [/^\.ticket-gate\//, 'a project hook shim belongs to the consumer'],
-  [/^docs\/(?!(why|getting-started|configuration)\.md$)/, 'docs/ is project material; only the user docs pages are public'],
+  [/^docs\/(?!configuration\.md$)/, 'docs/ is project material; only the user docs page is public'],
   [/^\.(claude|cursor|agents)\//, 'agent tooling is project material'],
   [/(^|\/)(AGENTS|MEMORY)\.md$/, 'agent memory is project material'],
   [/receipt[^/]*\.json$/, 'a receipt is a local verification artifact'],
@@ -71,16 +70,14 @@ test('INFRA-47 5-2 the allowlist rejects each named intruder', () => {
   assert.equal(shapeViolations(planted).length, planted.length);
   assert.deepEqual(
     shapeViolations([
-      'packages/engine/test/fixtures/salesforce/gate.config.mjs',
+      'packages/engine/test/fixtures/basic/gate.config.mjs',
       '.github/workflows/publish.yml',
       '.github/workflows/ci.yml',
-      'docs/getting-started.md',
       'docs/configuration.md',
       'examples/basic/gate.config.mjs',
       'examples/basic/.claude/settings.json',
       'README.md',
       'TODO.md',
-      'docs/why.md',
       '.vscode/settings.json',
     ]),
     [],

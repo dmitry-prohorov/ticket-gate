@@ -3,8 +3,7 @@
 // of the case it was ported from. digest.mjs and tree.mjs fix their root from the working
 // directory at import, so one private throwaway git project (made by enterScratchProject, a
 // mkdtemp dir of its own) serves the whole file; every test starts by moving a fresh branch off
-// `main` and sweeping the tree. Nothing here names a consumer: the steps are synthetic, and the
-// two step ids `deno-check` and `functions` are the ones the engine itself gives the deno version.
+// `main` and sweeping the tree. Nothing here names a consumer: the steps are synthetic.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -26,11 +25,7 @@ export default defineGate({
   steps: [
     step({ id: 'a', when: true, cmd: 'run a', reuse: { deny: ['docs/', '*.md'] } }),
     step({ id: 'b', when: true, cmd: 'run b', reuse: { deny: [] } }),
-    step({ id: 'deno-check', when: true, cmd: 'run deno-check', reuse: { deny: [] } }),
-    step({ id: 'functions', when: true, cmd: 'run functions', reuse: { deny: [] } }),
   ],
-  toolPrefixes: [],
-  dataPaths: {},
 });
 `;
 
@@ -80,7 +75,7 @@ function fresh(extra = {}) {
   git("checkout", "-qf", "-B", "feat", "main");
 }
 
-const V = { node: "v22.0.0", deno: "deno 2.0.0" };
+const V = { node: "v22.0.0" };
 const IDS = Object.keys(STEP_INPUTS);
 const digest = (id, over = {}) =>
   stepDigest(id, `run ${id}`, { base: "main", versions: V, ...over });
@@ -89,7 +84,7 @@ const all = (over) =>
 
 test("P81 SI-1 the digest is stable across commit, stage and untracked for the same bytes", () => {
   fresh();
-  assert.deepEqual(IDS, ["a", "b", "deno-check", "functions"]);
+  assert.deepEqual(IDS, ["a", "b"]);
   put("src/one.txt", "one\n");
   const untracked = all();
   git("add", "-A");
@@ -123,7 +118,7 @@ test("P81 SI-4 another cmd moves the digest", () => {
     );
 });
 
-test("P81 SI-5 the node version moves every digest; the deno version only its steps", () => {
+test("P81 SI-5 the node version moves every digest", () => {
   fresh();
   for (const id of IDS)
     assert.notEqual(
@@ -131,13 +126,15 @@ test("P81 SI-5 the node version moves every digest; the deno version only its st
       digest(id, { versions: { ...V, node: "v99.0.0" } }),
       id,
     );
-  const deno2 = { ...V, deno: "deno 9.9.9" };
-  for (const id of IDS)
-    assert.equal(
-      digest(id) !== digest(id, { versions: deno2 }),
-      id === "deno-check" || id === "functions",
-      id,
-    );
+});
+
+test("SI-7 a path under a step's deny rule leaves that step's digest unchanged and moves the others", () => {
+  fresh();
+  const before = all();
+  put("docs/new.txt", "x\n");
+  const after_ = all();
+  assert.equal(after_.a, before.a, "denied for a");
+  assert.notEqual(after_.b, before.b, "an input of b");
 });
 
 test("P81 SI-6 b a nested env file under a denied prefix still moves every digest", () => {

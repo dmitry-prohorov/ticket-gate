@@ -1,22 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { bothNames } from './env-name.mjs';
 import { gateLock } from './lock.mjs';
 import {
   HISTORY,
   LEDGER,
-  SPEC_LEDGER,
+  UNIT_LEDGER,
   appendHistory,
   appendLedger,
-  appendSpecLedger,
-  fullMedianLine,
+  appendUnitLedger,
   ledgerLines,
   readLedger,
-  seedHistory,
-  specLedgerLines,
 } from './ledger.mjs';
-import { RECEIPT, buildReceipt, receiptOk } from './receipt.mjs';
+import { RECEIPT, buildReceipt } from './receipt.mjs';
 import { renderSummary } from './summary.mjs';
 import {
   reviewMap,
@@ -25,17 +21,15 @@ import {
   writeMap,
 } from './review-map.mjs';
 import { FAILURES_REL, writeFailures } from './failures.mjs';
-import { moveProof as moveProofOf } from './move-proof.mjs';
-import { inputState, specDigest, stepDigest } from './digest.mjs';
+import { inputState, stepDigest, unitDigest } from './digest.mjs';
 import { ROOT } from './root.mjs';
-import { baseRef, changedPaths, treeHash } from './tree.mjs';
+import { baseRef, changedPaths, explicitBase, hashEntries, movedPaths, treeEntries } from './tree.mjs';
 import { STEP_IDS, STEP_LIMITS, buildResults, runInShell } from './run.mjs';
-import { commandsOf } from './config.mjs';
+import { commandsOf, globRe } from './config.mjs';
 import { GATE } from './project.mjs';
-import { nightlyStepOf, planCtx, planSteps, selectUnits } from './plan.mjs';
-import { nightlyLine, recordE2eRun } from './nightly/gate.mjs';
-import { registryHooks } from './mutations/gate.mjs';
-import { runPrecheck } from './precheck.mjs';
+import { planCtx, planSteps, selectUnits, stackLockOf } from './plan.mjs';
+import { planUnitReuse, recordUnitResults } from './unit-reuse.mjs';
+import { restoreLeftover } from './mutate.mjs';
 
 const FAILURES = join(ROOT, FAILURES_REL);
 
@@ -66,11 +60,17 @@ export function parseTimeouts(args) {
   return { limits, overridden, error: null };
 }
 
-// ---------------------------------------------------------------- e2e
-
-const PRECHECK_FLAGS = ['--precheck', '--base=', '--ticket='];
+const FLAGS = ['--dry-run', '--all', '--fresh', '--keep-going', '--'];
+const VALUE_FLAGS = ['--base=', '--skip=', '--timeout='];
 
 export async function main(args = process.argv.slice(2)) {
+  const stray = args.find((a) => !FLAGS.includes(a) && !VALUE_FLAGS.some((f) => a.startsWith(f)));
+  if (stray !== undefined) {
+    console.error(
+      `ticket-gate verify: unknown argument ${stray}. Known: ${[...FLAGS.slice(0, -1), ...VALUE_FLAGS].join(' ')} (a value follows the =, without a space).`,
+    );
+    process.exit(2);
+  }
   const dryRun = args.includes('--dry-run');
   const skipIds = args
     .filter((a) => a.startsWith('--skip='))
@@ -78,74 +78,56 @@ export async function main(args = process.argv.slice(2)) {
     .filter(Boolean);
   const timeouts = parseTimeouts(args);
   if (timeouts.error) {
-    console.error(`verify:ticket: ${timeouts.error}`);
-    process.exit(2);
-  }
-  const mapArg = args
-    .find((a) => a.startsWith('--review-map='))
-    ?.slice('--review-map='.length);
-  if (mapArg !== undefined && mapArg !== 'full') {
-    console.error(
-      `verify:ticket: unknown --review-map value "${mapArg}". Only --review-map=full is valid (omit the flag for the count line).`,
-    );
-    process.exit(2);
-  }
-  const machine = mapArg === 'full' ? 'full' : 'count';
-  // Pack hooks (pack-hooks.mjs): a missing one means no pack does that.
-  // The step that carries nightly units, found by its units, never by its id.
-  const nightlyStep = nightlyStepOf(GATE);
-  const nightlyId = nightlyStep?.id;
-  const e2eHook = nightlyStep?.units.nightly ?? {};
-  const registryHook = registryHooks(GATE) ?? {};
-  const e2eFlag = e2eHook.parseFlag?.(args) ?? {};
-  if (e2eFlag.error) {
-    console.error(`verify:ticket: ${e2eFlag.error}`);
+    console.error(`ticket-gate verify: ${timeouts.error}`);
     process.exit(2);
   }
   const baseArg = args
     .find((a) => a.startsWith('--base='))
     ?.slice('--base='.length);
-  const base = baseArg ?? baseRef(GATE.base);
+  let base;
+  try {
+    const left = restoreLeftover();
+    if (left) console.log(`ticket-gate verify: ${left}`);
+    base = baseArg === undefined ? baseRef(GATE.base) : explicitBase(baseArg);
+  } catch (e) {
+    console.error(`ticket-gate verify: ${e.message}`);
+    process.exit(2);
+  }
   const baseSha = execFileSync('git', ['rev-parse', base], {
     cwd: ROOT,
     encoding: 'utf8',
   }).trim();
 
   const paths = changedPaths(base);
-  if (args.includes('--precheck')) {
-    const stray = args.find(
-      (a) => !PRECHECK_FLAGS.some((f) => a === f || a.startsWith(f)),
-    );
-    if (stray) {
-      console.error(
-        `verify:ticket: --precheck accepts only --base= and --ticket=, not ${stray}. Run the precheck alone, or drop --precheck.`,
-      );
-      process.exit(2);
-    }
-  }
-  // prettier-ignore
-  if (args.includes('--precheck')) process.exit(await runPrecheck({ base: baseSha }));
+  // The tree this run is about, read before the plan and the steps: an edit made while they run
+  // must not come out verified. The hash carries the base, so a run with another `--base=` is not
+  // evidence for the Stop hook, which measures from the configured one.
+  const startTree = treeEntries(baseSha);
   const map = reviewMap(base);
   writeMap(map);
   const state = inputState({ base: baseSha });
-  const fresh = args.includes('--fresh');
-  // The selector, the nightly and the spec ledger decide the e2e mode, and
-  // only when an e2e input changed (G1, R4): selectUnits runs a units step's selector
-  // when its `when` holds or its `reaches` says the diff gets there anyway.
-  const units = await selectUnits(GATE, {
-    ...planCtx(paths, { base: baseSha }),
-    run: { e2eFlag: e2eFlag.flag, nowMs: Date.now(), fresh, state },
-  });
-  const e2ePlan = units[nightlyId]?.plan ?? null;
-  const registry = registryHook.plan?.(baseSha) ?? {
-    when: false,
-    keys: [],
-    deferred: [],
-    error: null,
-  };
+  // --all runs every step in full, for a schedule: nothing selected, nothing reused.
+  const all = args.includes('--all');
+  const fresh = all || args.includes('--fresh');
+  const units = await selectUnits(GATE, planCtx(paths, { base: baseSha, all }));
+  // A units step with `units.results` reuses a unit whose newest ledger line is a pass on the
+  // same digest; `unitPlans` keeps the digests of every unit for the ledger written after the run.
+  const unitPlans = new Map();
+  for (const s of GATE.steps) {
+    if (!s.units?.results || !units[s.id]) continue;
+    const inputs = new Map(units[s.id].units.map((u) => [u.id, u.inputs ?? []]));
+    const planned = planUnitReuse(units[s.id], {
+      stepId: s.id,
+      digestOf: (u, ins) => unitDigest(s.id, u, ins, { state }),
+      ledger: readLedger(UNIT_LEDGER),
+      fresh,
+    });
+    unitPlans.set(s.id, { digests: planned.digests, inputs, sel: planned.sel });
+    units[s.id] = planned.sel;
+  }
   const { steps, notRun, notSelected, unknown } = planSteps(paths, skipIds, {
     base: baseSha,
-    registry: { when: registry.when, count: registry.keys.length },
+    all,
     digestOf: (id, cmd) => stepDigest(id, cmd, { state }),
     ledger: readLedger(),
     fresh,
@@ -154,117 +136,60 @@ export async function main(args = process.argv.slice(2)) {
 
   if (unknown.length) {
     console.error(
-      `verify:ticket: unknown --skip id(s): ${unknown.join(', ')}. Valid ids: ${STEP_IDS.join(', ')}.`,
+      `ticket-gate verify: unknown --skip id(s): ${unknown.join(', ')}. Valid ids: ${STEP_IDS.join(', ')}.`,
     );
     process.exit(2);
   }
-
-  // One informational line, never a gate; a read error prints and moves on.
-  const printNightly = () => {
-    try {
-      const line = nightlyLine(GATE, Date.now());
-      if (line !== null) console.log(`nightly: ${line}`);
-    } catch (e) {
-      console.log(`nightly: unavailable (${e.message})`);
-    }
-  };
 
   const printNotSelected = () => {
     for (const id of notSelected)
       console.log(`NOT SELECTED --skip=${id} (the diff does not select it)`);
   };
 
+  console.log(`Branch touches ${paths.length} path(s) since ${baseSha.slice(0, 7)}.\n`);
   if (dryRun) {
-    console.log(`Branch touches ${paths.length} path(s).\n`);
     for (const s of steps) {
       const mode =
         { human: 'HUMAN', skip: 'SKIP ', reuse: 'REUSE' }[s.mode] ?? 'RUN  ';
       const note = s.mode === 'reuse' ? `reused from ${s.reusedFrom}` : s.why;
       console.log(`  ${mode}  ${s.cmd}   (${note})`);
     }
-    if (e2ePlan && e2eHook.dryLine && steps.some((s) => s.id === nightlyId))
-      console.log(e2eHook.dryLine(e2ePlan));
-    if (registryHook.dryLine) console.log(registryHook.dryLine(registry));
     printNotSelected();
-    printNightly();
     console.log(
-      `\n${renderMarkdown(map, { machine })}\n\n${renderSizeLine(map.size)}`,
+      `\n${renderMarkdown(map)}\n\n${renderSizeLine(map.size)}`,
     );
     process.exit(0);
   }
 
   printNotSelected();
-  printNightly();
   // The lock covers the stack steps; a dry run and a no-stack diff never take it.
+  const stackLock = stackLockOf(GATE, steps);
   const lock = steps.some((s) => s.id === 'preflight' && s.mode === 'run')
     ? gateLock({ commands: commandsOf(GATE) })
-    : null;
-  // R1: the e2e step writes its JSON report next to the list output.
-  const e2eRuns = steps.some((s) => s.id === nightlyId && s.mode === 'run');
-  if (e2eRuns && e2eHook.reportPath) {
-    rmSync(e2eHook.reportPath, { force: true });
-    Object.assign(process.env, bothNames('E2E_JSON', e2eHook.reportPath));
-  }
-  let { results, ok, failures, stoppedBy } = buildResults(
+    : stackLock
+      ? gateLock({ commands: commandsOf(GATE), path: stackLock.path })
+      : null;
+  const { results, ok, failures, stoppedBy } = buildResults(
     { steps, notSelected },
     runInShell,
     { ...timeouts, lock, keepGoing: args.includes('--keep-going') },
   );
-  // G2: the e2e result carries its mode, selection, per-spec results and knownRed.
-  let report = null;
-  const e2eAt = results.findIndex(
-    (r) => r.id === nightlyId && ['pass', 'fail'].includes(r.status),
-  );
-  if (e2ePlan && e2eRuns && e2eAt >= 0 && e2eHook.finish) {
-    try {
-      report = JSON.parse(readFileSync(e2eHook.reportPath, 'utf8'));
-    } catch {
-      report = null;
-    }
-    const done = e2eHook.finish(results[e2eAt], { ...e2ePlan, report });
-    if (done.status !== results[e2eAt].status)
-      failures.push({
-        id: nightlyId,
-        cmd: done.cmd,
-        why: 'a spec failed or never ran',
-        out: `${done.summary}\nRerun: ${commandsOf(GATE).verify} --e2e=full\n`,
-      });
-    results = results.map((r, i) => (i === e2eAt ? done : r));
-    ok = receiptOk(results);
-  }
   const failed = results.some((r) => r.status === 'fail');
-  const hash = treeHash();
+  // A step may own files it generates (`writes`): those are the only paths a run may move.
+  const endTree = treeEntries(baseSha);
+  const ran = new Set(results.filter((r) => r.status === 'pass').map((r) => r.id));
+  const owned = GATE.steps.filter((s) => ran.has(s.id)).flatMap((s) => s.writes ?? []).map(globRe);
+  const moved = movedPaths(startTree, endTree).filter((p) => !owned.some((re) => re.test(p)));
+  const hash = hashEntries(moved.length ? startTree : endTree, baseSha);
   const ranAt = new Date().toISOString();
-  // R7: a partial run has no `missed`, so the shadow is kept for full runs.
-  const shadow = await e2eHook.finishShadow?.(
-    e2ePlan?.mode === 'full'
-      ? e2ePlan.selectorError
-        ? { error: e2ePlan.selectorError }
-        : { selection: e2ePlan.selection }
-      : null,
-    results,
-    { id: nightlyId },
-  );
-
-  // A failed proof is recorded as null and never changes `ok`.
-  let moveProof = null;
-  let moveProofError = null;
-  try {
-    const p = moveProofOf(baseSha);
-    moveProof = { unmatched: p.unmatched, base: baseSha };
-  } catch (e) {
-    moveProofError = e.message.split('\n')[0];
-  }
-
   const receipt = buildReceipt({
     treeHash: hash,
     ranAt,
-    ok,
+    ok: ok && moved.length === 0,
     results,
     size: map.size,
     base: baseSha,
-    moveProof,
-    shadow,
+    moved,
   });
 
   mkdirSync(dirname(RECEIPT), { recursive: true });
@@ -286,41 +211,26 @@ export async function main(args = process.argv.slice(2)) {
           `ledger: ${r.id} not recorded (inputs changed during the run)`,
         );
     appendLedger(LEDGER, lines);
-    const e2eRes = results.find(
-      (r) => r.id === nightlyId && Array.isArray(r.specs),
-    );
-    if (e2ePlan && e2eRes)
-      appendSpecLedger(
-        SPEC_LEDGER,
-        specLedgerLines(e2eRes.specs, {
-          ranAt,
-          mode: e2eRes.mode,
-          ms: e2eRes.ms,
-          digestNow: (file) =>
-            specDigest(file, e2ePlan.inputs.get(file) ?? [], {
-              state: stateNow,
-            }),
-        }),
-      );
+    for (const s of GATE.steps) {
+      const up = unitPlans.get(s.id);
+      const res = results.find((r) => r.id === s.id);
+      if (!up || !['pass', 'fail'].includes(res?.status)) continue;
+      const unitLines = await recordUnitResults(s, {
+        sel: up.sel,
+        digests: up.digests,
+        ranAt,
+        digestNow: (u) => unitDigest(s.id, u, up.inputs.get(u) ?? [], { state: stateNow }),
+      });
+      if (unitLines.length) appendUnitLedger(UNIT_LEDGER, unitLines);
+    }
   } catch (e) {
-    console.error(`verify:ticket: step ledger not written: ${e.message}`);
-  }
-  try {
-    recordE2eRun({ gate: GATE, results, id: nightlyId, ranAt });
-  } catch (e) {
-    console.error(`verify:ticket: e2e run not recorded: ${e.message}`);
-  }
-  // The previous green receipt is still on disk here: seed before overwriting it.
-  try {
-    seedHistory(HISTORY, RECEIPT);
-  } catch (e) {
-    console.error(`verify:ticket: history not seeded: ${e.message}`);
+    console.error(`ticket-gate verify: step ledger not written: ${e.message}`);
   }
   writeFileSync(RECEIPT, JSON.stringify(receipt, null, 2));
   try {
     appendHistory(HISTORY, receipt);
   } catch (e) {
-    console.error(`verify:ticket: history not written: ${e.message}`);
+    console.error(`ticket-gate verify: history not written: ${e.message}`);
   }
 
   // The summary must never break the gate: the receipt above is already written.
@@ -329,7 +239,7 @@ export async function main(args = process.argv.slice(2)) {
     // prettier-ignore
     failuresPath = writeFailures(FAILURES, { treeHash: hash, ranAt, failures, stoppedBy });
   } catch (e) {
-    console.error(`verify:ticket: failures summary not written: ${e.message}`);
+    console.error(`ticket-gate verify: failures summary not written: ${e.message}`);
   }
 
   console.log(
@@ -341,28 +251,21 @@ export async function main(args = process.argv.slice(2)) {
   }))
     console.log(line);
   console.log('```\n');
-  if (shadow && e2eHook.shadowLine) console.log(e2eHook.shadowLine(shadow));
-  try {
-    const median = e2ePlan
-      ? fullMedianLine(readLedger(), readLedger(SPEC_LEDGER))
-      : null;
-    if (median) console.log(median.line);
-  } catch (e) {
-    console.log(`e2e full median: unavailable (${e.message})`);
-  }
-  console.log(renderMarkdown(map, { machine }));
+  console.log(renderMarkdown(map));
   console.log('');
-  console.log(renderSizeLine(map.size, { color: process.stdout.isTTY }));
-  console.log(
-    moveProof
-      ? `move proof: unmatched ${moveProof.unmatched} (${commandsOf(GATE).moveCheck} lists them)`
-      : `move proof: unavailable (${moveProofError})`,
-  );
+  console.log(renderSizeLine(map.size));
   console.log('');
 
+  if (moved.length) {
+    const shown = moved.slice(0, 10).join(', ');
+    console.error(
+      `ticket-gate verify: the tree changed while the run was going (${moved.length} path(s): ${shown}${moved.length > 10 ? ', …' : ''}), ` +
+        'so no single tree was verified and the receipt is not ok. Rerun. If a step generates these files, name them in its `writes`.',
+    );
+  }
   if (failed) {
     console.error(
-      `verify:ticket FAILED (failures: ${FAILURES_REL}). Do not tick a DoD checkbox until this is green.`,
+      `ticket-gate verify: FAILED (failures: ${FAILURES_REL}). Do not tick a DoD checkbox until this is green.`,
     );
     process.exit(1);
   }
@@ -371,9 +274,10 @@ export async function main(args = process.argv.slice(2)) {
       .filter((r) => r.status === 'skipped')
       .map((r) => r.id);
     console.error(
-      `verify:ticket incomplete: skipped ${skipped.join(', ')}. The gate will not let a DoD checkbox be ticked until these run.`,
+      `ticket-gate verify: incomplete: skipped ${skipped.join(', ')}. The gate will not let a DoD checkbox be ticked until these run.`,
     );
     process.exit(1);
   }
-  console.log('verify:ticket OK.');
+  if (moved.length) process.exit(1);
+  console.log('ticket-gate verify: OK.');
 }

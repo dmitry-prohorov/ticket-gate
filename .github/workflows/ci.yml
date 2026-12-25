@@ -52,7 +52,7 @@ jobs:
         run: test "$RESULT" = success
 
   check:
-    name: scrub and mutation registry
+    name: scrub
     runs-on: ubuntu-latest
     steps:
       # The scrub reads every commit, so fetch the whole history.
@@ -70,5 +70,3 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm run scrub
-
-      - run: pnpm run mutations:check

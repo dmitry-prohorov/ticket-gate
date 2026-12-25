@@ -1,23 +1,18 @@
 // Ported cases of the Stop hook (`ticket-gate hook stop`) and the push guard
 // (`ticket-gate hook pre-tool-use`), each in a synthetic project. A case spawns the hook and reads
 // its verdict: null is an approval, anything else is the parsed block (or the exit status, for the
-// fail-closed cases). Each test is bitten by an `INFRA-81a/Mn` registry entry named in
-// PORTED-CASES.md.
+// fail-closed cases).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { BIN, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { BIN, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL } from "./scratch-project.mjs";
 import { CONFIG, OPEN, PHASE, stopHookProject } from "./stop-hook-project.mjs";
 
 const ENV = { PATH: process.env.PATH, HOME: process.env.HOME };
-const OVERSIZE = { oversize: true, size: { lines: 1600, level: "oversize" } };
-const CONTRACT = "plans/contracts/X-01.md";
-const waiver = (...lines) =>
-  `# X-01\n\n## 1. Scope\n\n${lines.join("\n")}\n\n## 2. Surface\n`;
 const TWO = "## X-01 thing\n\n- [x] do it\n\n## X-02 other\n\n- [ ] more\n";
 
 /** The raw Stop hook run: { status, stdout, stderr }. */
@@ -67,81 +62,13 @@ test("P81 skipped result a receipt with a skipped result blocks and names it as 
 
 // --- the oversize waiver ---
 
-test("P81 GT-2 an oversize-accepted line in section 1 approves", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt(OVERSIZE);
-  assert.equal(r.gate()?.decision, "block", "control: no waiver blocks");
-  r.put(
-    CONTRACT,
-    waiver("- oversize-accepted: one migration plus generated types"),
-  );
-  assert.equal(r.gate(), null);
-});
-
-test("P81 GT-3 an oversize-accepted line outside section 1 does not count", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt(OVERSIZE);
-  r.put(
-    CONTRACT,
-    "# X-01\n\n## 1. Scope\n\nfiles\n\n## 2. Surface\n\noversize-accepted: because\n",
-  );
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /Ticket\(s\) without a waiver: X-01/);
-});
-
-test("P81 GT-5 a receipt without the oversize field approves", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt();
-  assert.equal(r.gate(), null);
-});
-
-test("P81 GT-M1 a move-only waiver with 0 unmatched lines approves", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({ ...OVERSIZE, moveProof: { unmatched: 0, base: "b" } });
-  r.put(CONTRACT, waiver("- oversize-accepted: move-only"));
-  assert.equal(r.gate(), null);
-});
-
-test("P81 GT-M4 a receipt with no moveProof never satisfies a move-only waiver", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt(OVERSIZE);
-  r.put(CONTRACT, waiver("- oversize-accepted: move-only"));
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /receipt has none/);
-});
-
-test("P81 GT-M5 a moveProof of null never satisfies a move-only waiver", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({ ...OVERSIZE, moveProof: null });
-  r.put(CONTRACT, waiver("- oversize-accepted: move-only"));
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /receipt has none/);
-});
-
-test("P81 GT-M6 a waiver that is not move-only ignores the move proof", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({ ...OVERSIZE, moveProof: { unmatched: 5, base: "b" } });
-  r.put(CONTRACT, waiver("- oversize-accepted: one migration"));
-  assert.equal(r.gate(), null);
-});
-
 // --- settled ticks ---
 
 const STALE =
   "1 DoD checkbox(es) were ticked on this branch:\n  plans/phase-9.md: do it\n\n" +
   "The verification receipt is stale: it was written at now, and the branch has changed since: " +
-  "a changed, added, deleted or re-moded file outside plans. Committing or staging alone does not do this. " +
-  "Whatever changed last was never verified.\n\nRe-run `ticket-gate verify` and update the summary lines in the PR body.";
+  "a changed, added, deleted or re-moded file outside plans, or a newer base merged in. Committing or staging alone does not do this. " +
+  "Whatever changed last was never verified.\n\nRe-run `ticket-gate verify`.";
 
 test("P81 GS-2 with no history file the stale block keeps its exact text", () => {
   const r = stopHookProject();
@@ -201,46 +128,6 @@ test("P81 GS-11 a blocking gate run writes nothing under the repo", () => {
   const out = r.gate();
   assert.equal(out?.decision, "block", "the run under test must block");
   assert.deepEqual(snap(), before);
-});
-
-// --- follow-up files ---
-
-const fuFile = (id, status) =>
-  `---\nid: ${id}\nstatus: ${status}\n` +
-  (status === "open" ? "owner: someone\n" : "fixed-in: X-01 (abc).\n") +
-  "---\nthing.\n";
-
-// Ticks X-01's DoD with a contract whose section 8.0 holds `line` and the follow-up files in
-// `files` ({ 'FU1.md': text }); returns the hook's verdict.
-function fuGate(line, files) {
-  const r = stopHookProject();
-  r.put(CONTRACT, `# X-01\n\n### 8.0 Closes\n\n${line}\n`);
-  for (const [name, text] of Object.entries(files))
-    r.put(`plans/follow-ups/${name}`, text);
-  r.receipt();
-  return r.gate();
-}
-
-test("P81 FG-1 a closes item whose follow-up file is done approves", () => {
-  assert.equal(
-    fuGate("- **FU1** closes: x", { "FU1.md": fuFile("FU1", "done") }),
-    null,
-  );
-});
-
-test("P81 FG-6 an unparseable follow-up file blocks", () => {
-  const out = fuGate("- **FU1** closes: x", { "FU1.md": "no front\n" });
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /its file does not parse/);
-});
-
-test("P81 FG-7 a suffixed id reads its hyphenated file", () => {
-  assert.equal(
-    fuGate("- **FU26 (X-01)** closes: x", {
-      "FU26-X-01.md": fuFile("FU26 (X-01)", "done"),
-    }),
-    null,
-  );
 });
 
 // --- reused results ---
@@ -327,27 +214,9 @@ test("P81 GR-6 a gate run that approves a reused receipt writes nothing in the r
   assert.deepEqual(snap(), before);
 });
 
-test("P81 GE-7 a result carrying an unknown mode blocks and names the step and the mode", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({
-    results: [
-      { id: "check", cmd: "run check", status: "pass" },
-      {
-        id: "suite",
-        cmd: "run suite",
-        status: "pass",
-        summary: "s",
-        mode: "fast",
-      },
-    ],
-  });
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(
-    out.reason,
-    /unknown suite mode fast: re-run `ticket-gate verify`/,
-  );
+test("a config without dod approves a ticked box", () => {
+  const p = stopHookProject({ config: CONFIG.replace("  dod: { files: ['plans/phase-*.md'] },\n", "") });
+  assert.equal(p.gate(), null);
 });
 
 // --- fail closed ---
@@ -391,11 +260,11 @@ test("P81 TG-FC-6 a tick in an untracked nested phase file is still read", () =>
 const guardConfig = (names) =>
   `import { defineGate, step } from ${JSON.stringify(CONFIG_URL)};\n` +
   "export default defineGate({ steps: [step({ id: 'a', when: true, cmd: 'x', reuse: false })], " +
-  "dod: { files: ['plans/*.md'], contract: 'plans/{id}.md' }, " +
+  "dod: { files: ['plans/*.md'] }, " +
   `pushGuard: { protected: ${JSON.stringify(names)} } });\n`;
 
 function pushVerdict(config, command) {
-  const p = gateProject({ registry: null, config });
+  const p = gateProject({ config });
   return spawnSync(process.execPath, [BIN, "hook", "pre-tool-use"], {
     cwd: p.dir,
     env: ENV,

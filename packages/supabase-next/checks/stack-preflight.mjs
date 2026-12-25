@@ -5,18 +5,10 @@
 // env file, anon key file, usage line) and returns the checker; a project binds them in a CLI shim
 // or through the pack's stack-preflight command. Every problem line
 // names the command that fixes it. Dependency-free Node ESM, no build step.
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
-
-import { dbContainer } from '../mutations/snapshot.mjs';
-
-import { safeKillGroup } from './kill-group.mjs';
-
-// Re-exported from kill-group.mjs, a leaf module, so a caller that only kills process groups need
-// not load this file.
-export { killGroup, safeKillGroup } from './kill-group.mjs';
 
 export const GRACE_S = 60;
 // Reported as a warning only when unhealthy: no gate step needs them.
@@ -51,9 +43,15 @@ const REST_URL = 'http://127.0.0.1:54321/rest/v1/';
 const MAILPIT_URL = 'http://127.0.0.1:54324/livez';
 const PG_URL = '127.0.0.1:54322';
 
-/** The Supabase project id (config.toml `project_id`); throws as dbContainer does. */
+/** The Supabase project id (`project_id` in the text of supabase/config.toml). */
 export function projectId(configToml) {
-  return dbContainer(configToml).replace(/^supabase_db_/, '');
+  for (const line of String(configToml).split('\n')) {
+    const m = /^\s*project_id\s*=\s*"([^"]+)"/.exec(line);
+    if (m) return m[1];
+  }
+  throw new Error(
+    'no project_id in supabase/config.toml; set it (supabase init writes one)',
+  );
 }
 
 function uptimeSeconds(status) {
@@ -216,7 +214,7 @@ async function collect({ steps }, io, cfg) {
       );
     });
   }
-  if (wants('e2e') || wants('mutation-registry')) {
+  if (wants('e2e')) {
     add(
       'Mailpit',
       MAILPIT_URL,
@@ -233,7 +231,7 @@ async function collect({ steps }, io, cfg) {
       });
     }
   });
-  if (wants('e2e') || wants('mutation-registry')) {
+  if (wants('e2e')) {
     const holder = await io.portHolder(3000);
     if (holder) {
       items.push({
@@ -285,57 +283,6 @@ export async function waitReady(
     if (now() - start >= forS * 1000) return shape(c, forS);
     await sleep(everyMs);
   }
-}
-
-/** Run `bash -lc cmd` in its own process group; on `limitS` TERM the group, KILL 5 s later. */
-export function runBounded(cmd, { limitS, cwd = process.cwd() } = {}) {
-  return new Promise((resolve) => {
-    const child = spawn('bash', ['-lc', cmd], {
-      cwd,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let out = '';
-    let timedOut = false;
-    let done = false;
-    let timer;
-    let hard;
-    const swallow = (sig) => safeKillGroup(child.pid, sig);
-    const finish = (code) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      if (!timedOut) clearTimeout(hard);
-      resolve({ code: timedOut ? 124 : (code ?? 1), out, timedOut });
-    };
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (out += d));
-    child.on('error', (err) => {
-      out += String(err);
-      finish(1);
-    });
-    child.on('exit', (code) => {
-      if (timedOut) finish(124);
-      else setTimeout(() => finish(code), 200).unref();
-    });
-    child.on('close', (code) => finish(code));
-    if (limitS !== undefined) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        swallow('SIGTERM');
-        hard = setTimeout(() => {
-          swallow('SIGKILL');
-          finish(124);
-        }, 5000);
-        hard.unref();
-      }, limitS * 1000);
-    }
-  });
-}
-
-/** True when any HTTP response arrives; false on a connection error or after 2 s. */
-export async function httpAnswers(url) {
-  return (await httpStatus(url)) !== null;
 }
 
 /** HTTP status, or null on a connection error or after 2 s. */

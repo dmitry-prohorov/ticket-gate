@@ -177,10 +177,6 @@ const ALPHA =
   "  stale baseline row: key `k.old` is no longer one-sided. Delete the row from rules/alpha-baseline.json.\n";
 const BETA =
   'check:beta FAILED (1):\n  notes/OPEN.md: header has no "next free id" line; restore it so new ids can be checked.\n';
-const LIB_EXPORTS = `Duplicate export names in two packages. Extract the shared code, or add it to ALLOWLIST.
-  formatTitle: web=pkg-a/lib/a.ts mobile=pkg-b/lib/a.ts
-stale allowlist entry \`oldName\`: remove it from ALLOWLIST (it no longer collides, so the ratchet is satisfied).
-`;
 const DUP = `check:dup: 1 new clone(s). Extract the shared code. Do not baseline it.
   NEW tsx 18 lines: pkg-a/a.tsx <-> pkg-b/a.tsx
 check:dup: 1 baseline entry no longer match a clone. The copy was removed or changed.
@@ -298,14 +294,6 @@ test("P81 FV-7 check tools: each detail line is an entry named for its tool, kep
     ["check:alpha", "check:alpha", "check:beta"],
   );
 
-  const lib = parseFailures(LIB_EXPORTS);
-  assert.deepEqual(
-    lib.map((e) => e.name),
-    ["check:lib-exports", "check:lib-exports", "check:lib-exports"],
-  );
-  assert.match(lib[1].message, /^formatTitle: web=.* mobile=/);
-  assert.match(lib[2].message, /^stale allowlist entry/);
-
   const dup = parseFailures(DUP);
   assert.equal(dup.length, 4);
   assert.ok(dup.every((e) => e.name === "check:dup"));
@@ -411,7 +399,7 @@ test("P81 FV-12 b the summary has a header, one section per failed step in order
       { id: "e2e", cmd: "run e2e", why: "rerun idle", out: e2e },
     ],
   });
-  assert.ok(md.startsWith("# verify:ticket failures\n"));
+  assert.ok(md.startsWith("# ticket-gate verify failures\n"));
   assert.match(md, /^treeHash: abc123 {3}ranAt: 2026-01-01T00:00:00\.000Z$/m);
   assert.deepEqual(
     [...md.matchAll(/^## (\S+): /gm)].map((m) => m[1]),

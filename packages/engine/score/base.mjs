@@ -1,5 +1,4 @@
-// Git, report and base-worktree helpers of the mutation score gate. Every
-// project value (install command, marker, worktree folder) arrives as `cfg`.
+// Git, report and base-worktree helpers of the mutation score gate.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,24 +43,21 @@ export function readReport(path, label) {
   return report;
 }
 
-/** The install runner for a `baseInstall` config: `(dir) => spawnResult`. */
-export const installWith = (baseInstall) => (dir) =>
-  spawnSync(baseInstall.cmd, baseInstall.args, { cwd: dir, stdio: 'inherit' });
+const INSTALL_MARKER = '.ticket-gate-install-done';
+const shell = (cmd, cwd) => spawnSync('bash', ['-c', cmd], { cwd, stdio: 'inherit' }).status;
 
-export function ensureBaseInstall(dir, sha, install, cfg) {
-  const { baseInstall } = cfg;
-  if (!existsSync(join(dir, baseInstall.marker))) {
-    const r = install(dir);
-    if (r.status !== 0)
-      fail2(
-        `${baseInstall.label} in the base worktree ${dir} exited ${r.status}. Run it by hand: cd ${dir} && ${baseInstall.hint}`,
-      );
-    writeFileSync(join(dir, baseInstall.marker), sha);
-  }
+/** Installs once per worktree; the marker is written after success, so a broken install is redone. */
+export function ensureBaseInstall(dir, sha, cmd, run = shell) {
+  const marker = join(dir, INSTALL_MARKER);
+  if (existsSync(marker)) return;
+  const status = run(cmd, dir);
+  if (status !== 0)
+    fail2(`the install in the base worktree exited ${status}. Run it by hand: cd ${dir} && ${cmd}`);
+  writeFileSync(marker, sha);
 }
 
 export function baseWorktree(root, sha, cfg) {
-  const dir = join(tmpdir(), cfg.worktreeDir, sha.slice(0, 12));
+  const dir = join(tmpdir(), 'ticket-gate-score-base', sha.slice(0, 12));
   try {
     git(root, ['worktree', 'prune']);
     const head = existsSync(dir)
@@ -77,6 +73,6 @@ export function baseWorktree(root, sha, cfg) {
   } catch (e) {
     fail2(`base worktree ${dir} failed: ${e.stderr ?? e.message}`);
   }
-  ensureBaseInstall(dir, sha, installWith(cfg.baseInstall), cfg);
+  ensureBaseInstall(dir, sha, cfg.baseInstall);
   return dir;
 }

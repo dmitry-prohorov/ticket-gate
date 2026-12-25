@@ -1,12 +1,13 @@
 // Identifies the current working tree, so a verification receipt cannot outlive
 // the code it verified.
 //
-// The hash covers every path this branch changes or adds (measured from the
-// merge-base with `main`, not HEAD, so committing does not empty it), outside
+// The hash covers the merge-base with the base branch and every path this branch
+// changes or adds since it (not since HEAD, so committing does not empty it), outside
 // the ticket docs. Each path contributes only its final state: mode plus git blob id
 // of the working-tree bytes, `-` if deleted, `d` for a directory. Committing,
 // staging or leaving a file untracked therefore does not move the hash; a
-// changed byte, a changed execute bit, a deletion or a rename does.
+// changed byte, a changed execute bit, a deletion or a rename does, and so does a
+// merge of or a rebase onto a newer base: that combined tree never ran.
 //
 // treeHashAt(commit) is the same hash computed from a commit's tree instead of
 // the working tree, so ticket-gate can ask "was the tree a DoD tick was
@@ -35,8 +36,9 @@ export function treeExclude() {
   }
   return EXCLUDE;
 }
+// `.turbo/` holds the gate's own receipt, ledgers and logs: writing them never moves the hash.
 // prettier-ignore
-const excluded = (p) => treeExclude().some((d) => p === d || p.startsWith(`${d}/`));
+const excluded = (p) => p.startsWith('.turbo/') || treeExclude().some((d) => p === d || p.startsWith(`${d}/`));
 
 const sh = (cmd) =>
   execSync(cmd, {
@@ -47,24 +49,43 @@ const sh = (cmd) =>
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+/** The base cannot be resolved: the CLI prints the message alone and exits 2. */
+export class BaseError extends Error {}
+
+const mergeBase = (ref) =>
+  execFileSync('git', ['merge-base', '--end-of-options', ref, 'HEAD'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+
 /**
- * The ref this branch's work is measured from: the merge-base with `main`
- * (or `origin/main`) when it exists, else HEAD. On `main` itself the two are
- * the same commit.
+ * The commit this branch's work is measured from: the merge-base with `preferred` (the
+ * config's `base`), else with `main` or `master`, each local or on origin. On the base branch
+ * itself it is HEAD's own commit. Throws when there is none: measured from HEAD instead, a
+ * branch with everything committed would have no changes, and pass with nothing run.
  */
 export function baseRef(preferred) {
-  for (const ref of [
-    ...(preferred ? [preferred] : []),
-    'main',
-    'origin/main',
-  ]) {
+  const refs = preferred ? [preferred, `origin/${preferred}`] : ['main', 'origin/main', 'master', 'origin/master'];
+  for (const ref of refs) {
     try {
-      return sh(`git merge-base ${ref} HEAD`).trim();
+      return mergeBase(ref);
     } catch {
       /* ref missing: try the next one */
     }
   }
-  return 'HEAD';
+  throw new BaseError(
+    `no base: none of ${refs.join(', ')} shares history with HEAD. Set \`base\` in gate.config.mjs to your main branch, or fetch the full history (CI often clones one commit).`,
+  );
+}
+
+/** The merge-base with `ref` (a `--base=` argument); throws when git does not know the ref. */
+export function explicitBase(ref) {
+  try {
+    return mergeBase(ref);
+  } catch {
+    throw new BaseError(`--base=${ref}: not a commit that shares history with HEAD`);
+  }
 }
 
 const nul = (cmd) => sh(cmd).split('\0').filter(Boolean);
@@ -105,26 +126,34 @@ function stateOf(path) {
   return `${mode} ${blobId(readFileSync(join(ROOT, path)))}`;
 }
 
-/**
- * Sorted (path, state) for every changed path outside the ticket docs. `base`
- * overrides the merge-base; `exclude` is a list of path prefixes ending `/`
- * that are left out as well (a project's registry data).
- */
-export function treeEntries(base = baseRef(), { exclude = [] } = {}) {
+/** Sorted (path, state) for every path changed since `base`, outside the ticket docs. */
+export function treeEntries(base = baseRef()) {
   return changedPaths(base)
-    .filter((p) => !excluded(p) && !exclude.some((x) => p.startsWith(x)))
+    .filter((p) => !excluded(p))
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((p) => [p, stateOf(p)]);
 }
 
-function digest(entries) {
+/** The tree hash of `treeEntries(base)`. */
+export function hashEntries(entries, base) {
   const h = createHash('sha256');
+  h.update(`base ${gitZ(['rev-parse', '--verify', `${base}^{commit}`])[0].trim()}\n`);
   for (const [path, state] of entries) h.update(`${path}\0${state}\n`);
   return h.digest('hex');
 }
 
-export function treeHash({ exclude = [] } = {}) {
-  return digest(treeEntries(baseRef(), { exclude }));
+/** The hash of the working tree. A project with a `base` in its config passes `baseRef(base)`. */
+export function treeHash(base = baseRef()) {
+  return hashEntries(treeEntries(base), base);
+}
+
+/** The paths whose state differs between two `treeEntries()` reads. */
+export function movedPaths(before, after) {
+  const was = new Map(before);
+  const is = new Map(after);
+  return [...new Set([...was.keys(), ...is.keys()])]
+    .filter((p) => was.get(p) !== is.get(p))
+    .sort();
 }
 
 export const HISTORY_REL = '.turbo/ticket-verify-history.jsonl';
@@ -160,9 +189,9 @@ export function treeEntriesAt(commit, base = baseRef()) {
     .map((p) => [p, states.get(p) ?? '-']);
 }
 
-/** digest(treeEntriesAt(commit, base)); equals treeHash() on a clean tree at HEAD. */
+/** The hash of `commit`'s tree; equals treeHash() on a clean tree at HEAD. */
 export function treeHashAt(commit, base = baseRef()) {
-  return digest(treeEntriesAt(commit, base));
+  return hashEntries(treeEntriesAt(commit, base), base);
 }
 
 /**

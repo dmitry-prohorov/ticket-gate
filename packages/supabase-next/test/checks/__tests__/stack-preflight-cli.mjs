@@ -2,7 +2,7 @@
 // INFRA-18: is the local Supabase stack healthy enough for the gate steps about to run?
 //
 //   node tools/stack-preflight.mjs --steps=<ids> [--wait=<sec>]
-//   ids: db, seed, integration, e2e, mutation-registry (comma separated). Exit 0 ok, 1 problems, 2 bad args.
+//   ids: db, seed, integration, e2e (comma separated). Exit 0 ok, 1 problems, 2 bad args.
 //
 // Library and CLI. verify-ticket runs the CLI as a step (so the watchdog bounds it),
 // mutate-check runs it through its own exec, profile-web calls checkStack. Every
@@ -13,19 +13,16 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { E2E_SERVICES } from '../../../stack.mjs';
+
+const E2E_SERVICES = ['db', 'kong', 'auth', 'rest', 'realtime', 'inbucket'];
 import {
   GRACE_S,
   NEVER_REQUIRED,
   SILENT,
   classify,
-  httpAnswers,
   httpStatus,
-  killGroup,
   parseDockerPs,
   projectId,
-  runBounded as runBoundedIn,
-  safeKillGroup,
   stackPreflight,
 } from '../../../checks/stack-preflight.mjs';
 
@@ -34,12 +31,9 @@ export {
   NEVER_REQUIRED,
   SILENT,
   classify,
-  httpAnswers,
   httpStatus,
-  killGroup,
   parseDockerPs,
   projectId,
-  safeKillGroup,
 };
 
 const ROOT = join(
@@ -58,7 +52,7 @@ export const NO_WEB_ENV =
   'apps/web/.env.local is missing (a new worktree does not copy it): cp apps/web/.env.example apps/web/.env.local, or copy it from the main checkout';
 
 const USAGE =
-  'usage: node tools/stack-preflight.mjs --steps=<db,seed,integration,e2e,mutation-registry> [--wait=<sec>]';
+  'usage: node tools/stack-preflight.mjs --steps=<db,seed,integration,e2e> [--wait=<sec>]';
 
 const bound = stackPreflight({
   // Step id -> services that must be healthy: gate.config.mjs stacks.supabase.services.
@@ -67,7 +61,6 @@ const bound = stackPreflight({
     seed: ['db', 'pg_meta'],
     integration: ['db', 'kong', 'auth', 'rest'],
     e2e: E2E_SERVICES,
-    'mutation-registry': E2E_SERVICES,
   },
   root: ROOT,
   cli: 'pnpm supabase',
@@ -81,10 +74,6 @@ const bound = stackPreflight({
 
 export const { REQUIRED, checkStack, waitReady, parseArgs, realIo, main } =
   bound;
-
-/** Run `bash -lc cmd` in its own process group; cwd defaults to the repo. */
-export const runBounded = (cmd, { limitS, cwd = ROOT } = {}) =>
-  runBoundedIn(cmd, { limitS, cwd });
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   process.exitCode = await main(process.argv.slice(2));

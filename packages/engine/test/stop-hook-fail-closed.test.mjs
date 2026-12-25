@@ -7,7 +7,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { BIN } from "./mutations/__tests__/gate-project.mjs";
+import { BIN } from "./gate-project.mjs";
 import { CONFIG, OPEN, PHASE, stopHookProject } from "./stop-hook-project.mjs";
 
 const THROWS = 'throw new Error("boom");\n';

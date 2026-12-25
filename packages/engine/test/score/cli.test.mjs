@@ -53,24 +53,6 @@ test('MS-CLI2 a new file under 80 exits 1 with the FAIL line', () => {
   );
 });
 
-test('MS-CLI3 a Stryker disable without a reason exits 1', () => {
-  const r = repo();
-  branchEdit(r);
-  writeFileSync(
-    join(r.dir, A),
-    'l1\nl2\n// Stryker disable next-line all\nl4\n',
-  );
-  writeReports(r.dir, goodFiles(90), goodFiles(90));
-  const res = runCli(r.dir, r.base, ...withReports(r.dir));
-  assert.equal(res.status, 1, res.stdout);
-  assert.ok(
-    res.stdout.includes(
-      `mutation: FAIL ${A}:3: Stryker disable without a reason`,
-    ),
-    res.stdout,
-  );
-});
-
 test('MS-CLI4 a missing report exits 2; a branch with no core logic change runs nothing', () => {
   const r = repo();
   branchEdit(r);
@@ -88,7 +70,7 @@ test('MS-CLI4 a missing report exits 2; a branch with no core logic change runs 
   writeFileSync(join(q.dir, 'tools/x.mjs'), 'x\n');
   const none = runCli(q.dir, q.base);
   assert.equal(none.status, 0, none.stdout + none.stderr);
-  assert.match(none.stdout, /^mutation: no core logic file changed/);
+  assert.match(none.stdout, /^mutation: no file in the score scope changed/);
   assert.ok(!existsSync(join(q.dir, '.turbo/mutation')));
 });
 
@@ -179,7 +161,7 @@ test('MS-CLI7 on an unchanged line, a mutant the base killed fails as regressed;
   );
 });
 
-test('MS-CLI6 a Stryker disable with a reason on a changed line passes and is listed under New disable comments', () => {
+test('MS-CLI6 a Stryker disable on a changed line passes and is listed under New disable comments', () => {
   const r = repo();
   writeFileSync(
     join(r.dir, A),

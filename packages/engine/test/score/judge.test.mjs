@@ -158,7 +158,7 @@ test('MS-RG3 a regressed mutant is confirmed by a forced rerun only when this ru
   assert.equal(needsForcedRerun([verdict({ regressed: [] })], true), false);
 });
 
-test('MS-SUM summaryLine matches the verify:ticket pattern', () => {
+test('MS-SUM summaryLine matches the ticket-gate verify pattern', () => {
   assert.equal(
     summaryLine([
       { score: 80.9, survivorsOnChanged: 1 },

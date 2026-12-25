@@ -142,6 +142,10 @@ test('INFRA-47 5-8d non-noreply email and author fail R6, a@example.com passes',
   assert.match(run(['--repo', asCommitter]).out, /^R6 [0-9a-f]{7}:commit-committer /m);
   const fine = mkRepo({ 'a.txt': `a${'@'}example.com, b${'@'}test.com, c${'@'}users.noreply.github.com, pnpm${'@'}10.0.0\n` });
   assert.equal(run(['--repo', fine]).code, 0);
+  const suffix = mkRepo({ 'a.txt': `dev${'@'}example.com.devsbx\n` });
+  assert.equal(run(['--repo', suffix]).code, 0, 'a suffix on a reserved domain passes');
+  const corpSuffix = mkRepo({ 'a.txt': `${corpMail()}.devsbx\n` });
+  assert.match(run(['--repo', corpSuffix]).out, /^R6 [0-9a-f]{7}:a\.txt:1 /m);
   const trailer = mkRepo({ 'a.txt': 'x\n' });
   commit(trailer, { 'b.txt': 'y\n' }, `feat: x\n\nCo-Authored-By: Claude <noreply${'@'}anthropic.com>`);
   assert.equal(run(['--repo', trailer]).code, 0);

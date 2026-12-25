@@ -32,9 +32,9 @@ const all = (cwd, ...args) =>
 
 const ok = (text) => `async () => ({ code: 0, lines: [${JSON.stringify(text)}] })`;
 
-test('RA-1 a synthetic project with no pack runs ratchet --all over two check ratchets in config order', () => {
+test('RA-1 ratchet --all runs every ratchet in config order', () => {
   const dir = project(
-    `{ a: { group: 'check', check: ${ok('a says hi')} }, b: { group: 'check', check: ${ok('b says hi')} }, c: { check: async () => { throw new Error('c must not run'); } } }`,
+    `{ a: { check: ${ok('a says hi')} }, b: { check: ${ok('b says hi')} } }`,
   );
   const r = all(dir);
   assert.equal(r.status, 0, r.stderr);
@@ -45,19 +45,9 @@ test('RA-1 a synthetic project with no pack runs ratchet --all over two check ra
   assert.equal(r.stderr, '');
 });
 
-test('RA-2 a ratchet without group check is not run by --all', () => {
-  const dir = project(
-    `{ a: { group: 'check', check: ${ok('a')} }, c: { check: async () => ({ code: 1, lines: ['c ran'] }) } }`,
-  );
-  const r = all(dir);
-  assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stdout + r.stderr, /c ran|ratchet c/);
-  assert.match(r.stdout, /1 ran, 0 failed/);
-});
-
 test('RA-3 one failing ratchet before a passing one exits 1 and names it in the summary', () => {
   const dir = project(
-    `{ a: { group: 'check', check: async () => ({ code: 1, lines: ['a is red'] }) }, b: { group: 'check', check: ${ok('b')} } }`,
+    `{ a: { check: async () => ({ code: 1, lines: ['a is red'] }) }, b: { check: ${ok('b')} } }`,
   );
   const r = all(dir);
   assert.equal(r.status, 1);
@@ -69,7 +59,7 @@ test('RA-3 one failing ratchet before a passing one exits 1 and names it in the 
 
 test('RA-4 a throwing ratchet prints exit 2 (threw: boom), the next still runs, exit 2', () => {
   const dir = project(
-    `{ a: { group: 'check', check: async () => { throw new Error('boom'); } }, b: { group: 'check', check: ${ok('b')} } }`,
+    `{ a: { check: async () => { throw new Error('boom'); } }, b: { check: ${ok('b')} } }`,
   );
   const r = all(dir);
   assert.equal(r.status, 2);
@@ -78,25 +68,10 @@ test('RA-4 a throwing ratchet prints exit 2 (threw: boom), the next still runs, 
   assert.match(r.stderr, /ratchet --all: 2 ran, 1 failed: a/);
 });
 
-test('RA-5 group other than check is a config error', () => {
-  const dir = project(`{ a: { group: 'other', check: ${ok('a')} } }`);
-  const r = all(dir);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /gate\.config: ratchets\.a\.group: must be 'check'/);
-});
-
-test('RA-6 --all with no check ratchet exits 2 with the no-ratchet line', () => {
-  const dir = project(`{ c: { check: ${ok('c')} } }`);
-  const r = all(dir);
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /ratchet --all: no ratchet has group "check"/);
-  assert.equal(r.stdout, '');
-});
-
 test('RA-7 ratchet --all --update passes update true to every check', () => {
   const echo = `async ({ update, args }) => ({ code: 0, lines: ['update=' + update + ' args=' + args.join(',')] })`;
   const dir = project(
-    `{ a: { group: 'check', check: ${echo} }, b: { group: 'check', check: ${echo} } }`,
+    `{ a: { check: ${echo} }, b: { check: ${echo} } }`,
   );
   const r = all(dir, '--update');
   assert.equal(r.status, 0, r.stderr);
@@ -107,7 +82,7 @@ test('RA-7 ratchet --all --update passes update true to every check', () => {
 
 test('RA-8 a ratchet whose code is not an integer counts as exit 2, in --all and alone', () => {
   const dir = project(
-    `{ a: { group: 'check', check: async () => ({ code: undefined, lines: ['a odd'] }) }, b: { group: 'check', check: ${ok('b')} } }`,
+    `{ a: { check: async () => ({ code: undefined, lines: ['a odd'] }) }, b: { check: ${ok('b')} } }`,
   );
   const r = all(dir);
   assert.equal(r.status, 2);
@@ -116,4 +91,11 @@ test('RA-8 a ratchet whose code is not an integer counts as exit 2, in --all and
   const one = spawnSync(process.execPath, [BIN, 'ratchet', 'a'], { cwd: dir, encoding: 'utf8' });
   assert.equal(one.status, 2);
   assert.match(one.stderr, /exit 2 \(code not an integer\)/);
+});
+
+test('RA-6 --all with no ratchets exits 2 and says so', () => {
+  const r = all(project(`{}`));
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /ratchet --all: no ratchets are configured/);
+  assert.equal(r.stdout, '');
 });

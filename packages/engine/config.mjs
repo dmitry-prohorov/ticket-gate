@@ -4,48 +4,33 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { docsOf, packCommandsOf } from './commands-config.mjs';
+import { packCommandsOf } from './commands-config.mjs';
 import { ROOT } from './root.mjs';
 import { scoreOf, validateScore } from './score-config.mjs';
-import { nightlyOf } from './nightly-config.mjs';
-import { selectionOf } from './selection-config.mjs';
 
 export const GATE_KEYS = Object.freeze([
   'steps',
   'stacks',
   'stopOnRedBefore',
-  'dataPaths',
   'reviewMap',
   'dod',
   'pushGuard',
   'base',
   'packs',
-  'followUps',
-  'precheck',
   'ratchets',
-  'roles',
-  'skills',
-  'toolPrefixes',
-  'registryFile',
   'stackHint',
   'commands',
-  'mutations',
   'score',
-  'selection',
-  'docs',
-  'nightly',
+  'mutations',
 ]);
 
 /**
  * The commands the engine's messages tell a reader to run. A project whose runner differs (a
  * package.json script, a wrapper) sets `commands` in gate.config.mjs; a key left out keeps the
- * engine's own CLI name. `fu` and `verify` are command prefixes: a message appends arguments.
- * `nightlyStatus` has no default: a project with a nightly sets it, and a message names it only then.
+ * engine's own CLI name. `verify` is a command prefix: a message appends arguments.
  */
 export const DEFAULT_COMMANDS = Object.freeze({
   verify: 'ticket-gate verify',
-  fu: 'ticket-gate fu',
-  moveCheck: 'ticket-gate move-check',
 });
 
 /** The effective commands of a gate (a defined one, a plain object or undefined): defaults filled in. */
@@ -54,23 +39,9 @@ export const commandsOf = (gate) => ({
   ...(gate?.commands ?? {}),
 });
 
-/** The commands the mutation engine's messages name; they join `commands` and default in the engine. */
-export const MUTATION_COMMAND_KEYS = Object.freeze([
-  'mutate',
-  'checkMutations',
-  'checkMutationsScript',
-  'afterFatal',
-  'restoreHint',
-]);
-
-const COMMAND_KEYS = [
-  ...Object.keys(DEFAULT_COMMANDS),
-  'nightlyStatus',
-  ...MUTATION_COMMAND_KEYS,
-];
+const COMMAND_KEYS = Object.keys(DEFAULT_COMMANDS);
 
 const DEFAULT_PROTECTED = ['main', 'master'];
-const DEFAULT_OVERSIZE_WAIVER = /^(?:- )?oversize-accepted: \S/;
 
 const TIERS = ['HUMAN', 'GATED', 'MACHINE'];
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
@@ -105,9 +76,9 @@ const lastLine = (out) => {
 };
 
 /**
- * Build a step with the defaults a config rarely varies (4.2): why, notRun, summary
- * and limitS. Never supplies `reuse` (a step reuses only when its author says so) and
- * never a `limitS` on a human step. `summary: { pick: [RegExp] }` is sugar for pick().
+ * A step with its defaults filled in: why, summary (the last output line), limitS 600, and
+ * `reuse: false` (a step reuses only when its author says so). `summary: { pick: [RegExp] }` is
+ * sugar for pick(). defineGate applies this to every step, so calling it is optional.
  */
 export function step(spec) {
   const summary = spec.summary?.pick
@@ -115,11 +86,10 @@ export function step(spec) {
     : spec.summary;
   return {
     why: 'selected by when',
-    notRun: 'not selected by when',
     summary: (out) => lastLine(out) ?? 'passed',
     ...spec,
+    ...(spec.human ? {} : { reuse: spec.reuse ?? false, limitS: spec.limitS ?? 600 }),
     ...(summary ? { summary } : {}),
-    limitS: spec.human ? undefined : (spec.limitS ?? 600),
   };
 }
 
@@ -179,18 +149,18 @@ export function defineGate(config) {
   for (const key of Object.keys(config)) {
     if (!GATE_KEYS.includes(key)) fail(key, 'unknown key');
   }
-  const steps = config.steps ?? [];
   const stacks = config.stacks ?? {};
-  if (!Array.isArray(steps)) fail('steps', 'must be an array');
+  if (config.steps !== undefined && !Array.isArray(config.steps)) fail('steps', 'must be an array');
 
   const seen = new Set();
-  steps.forEach((s, i) => {
+  (config.steps ?? []).forEach((s, i) => {
     const at = `steps[${i}]${s && s.id ? ` (${s.id})` : ''}`;
     if (!s || typeof s.id !== 'string' || !s.id)
       fail(at, 'id must be a non-empty string');
     if (seen.has(s.id)) fail(at, `duplicate step id "${s.id}"`);
     seen.add(s.id);
   });
+  const steps = (config.steps ?? []).map(step);
 
   steps.forEach((s, i) => {
     const at = `steps[${i}] (${s.id})`;
@@ -199,7 +169,6 @@ export function defineGate(config) {
     if (typeof s.cmd !== 'string' && typeof s.cmd !== 'function')
       fail(at, 'cmd must be a string or function');
     if (typeof s.why !== 'string') fail(at, 'why must be a string');
-    if (typeof s.notRun !== 'string') fail(at, 'notRun must be a string');
     if (typeof s.summary !== 'function') fail(at, 'summary must be a function');
     if (!s.human && !(Number.isInteger(s.limitS) && s.limitS > 0))
       fail(at, 'limitS must be a positive integer');
@@ -207,30 +176,27 @@ export function defineGate(config) {
       fail(at, 'reuse must be false or { deny: [...] }');
     if (s.human && (s.reuse !== undefined || s.limitS !== undefined))
       fail(at, 'a human step has no reuse or limitS');
+    if (s.writes !== undefined && (s.human || !isGlobList(s.writes)))
+      fail(at, 'writes must be a glob list of the files the step generates');
     if (s.stack !== undefined && !Object.hasOwn(stacks, s.stack))
       fail(at, `unknown stack "${s.stack}"`);
     // prettier-ignore
     if (s.units !== undefined && (typeof s.units?.select !== 'function' || typeof s.units?.cmd !== 'function')) fail(at, 'units needs select(ctx) and cmd(units)');
-    if (s.units?.reaches !== undefined && typeof s.units.reaches !== 'function')
-      fail(at, 'units.reaches must be a function');
+    if (s.units?.results !== undefined && typeof s.units.results !== 'function')
+      fail(at, 'units.results must be a function of { sel } returning [{ id, status }]');
   });
-
-  const nightly = steps.filter((s) => s.units?.nightly);
-  if (nightly.length > 1) {
-    fail('steps', `only one step may carry nightly units: ${nightly[0].id}, ${nightly[1].id}`);
-  }
 
   const known = (where, id) => {
     if (!seen.has(id)) fail(where, `unknown step id "${id}"`);
   };
   for (const [name, stack] of Object.entries(stacks)) {
     const at = `stacks.${name}`;
-    if (stack.start !== undefined && typeof stack.start !== 'string')
-      fail(`${at}.start`, 'must be a command string');
     if (stack.lock !== undefined && typeof stack.lock?.path !== 'string')
       fail(`${at}.lock`, 'must be { path: string }');
+    if (stack.lock !== undefined && typeof stack.health !== 'function')
+      fail(`${at}.lock`, 'needs a function health: the lock is taken at the `<stack>:health` step');
     if (typeof stack.health === 'function') {
-      // the 4.2 form: planned as the step `<id>:health`
+      // planned as the step `<id>:health`
     } else if (stack.health) known(`${at}.health.step`, stack.health.step);
     if (stack.reset) {
       known(`${at}.reset.step`, stack.reset.step);
@@ -238,17 +204,12 @@ export function defineGate(config) {
         known(`${at}.reset.satisfiedBy`, id);
       for (const id of stack.reset.before ?? [])
         known(`${at}.reset.before`, id);
-      for (const id of stack.reset.note?.steps ?? [])
-        known(`${at}.reset.note.steps`, id);
     }
   }
   const stops = config.stopOnRedBefore;
   if (stops !== undefined && typeof stops !== 'string' && !Array.isArray(stops))
     fail('stopOnRedBefore', 'must be a step id or an array of step ids');
   for (const id of [].concat(stops ?? [])) known('stopOnRedBefore', id);
-  for (const [path, ids] of Object.entries(config.dataPaths ?? {})) {
-    for (const id of ids) known(`dataPaths["${path}"]`, id);
-  }
 
   validateServices(stacks, seen);
   if (config.reviewMap !== undefined && !isObject(config.reviewMap))
@@ -258,69 +219,39 @@ export function defineGate(config) {
     sizeExcluded: [],
     humanLines: [],
     warn: 800,
-    oversize: 1500,
     ...config.reviewMap,
   };
   validateReviewMap(reviewMap);
-  const dod =
-    config.dod === undefined
-      ? undefined
-      : { human: '(human)', oversize: DEFAULT_OVERSIZE_WAIVER, ...config.dod };
-  if (dod !== undefined) validateDod(dod);
+  if (config.dod !== undefined) validateDod(config.dod);
   if (config.pushGuard !== undefined) validatePushGuard(config.pushGuard);
   const packs = config.packs ?? [];
-  const precheck = config.precheck ?? [];
   validatePacks(packs);
-  validatePrecheck(precheck);
-  validateExtras(config);
+  if (config.base !== undefined && !BRANCH_NAME.test(String(config.base)))
+    fail('base', 'must be a git ref ([A-Za-z0-9._/-])');
   validateRatchets(config.ratchets);
   validateHooks(config);
   validateCommands(config.commands);
-  if (config.mutations !== undefined) validateMutations(config.mutations);
   if (config.score !== undefined) validateScore(config.score, fail);
+  if (config.mutations !== undefined) validateMutations(config.mutations);
 
   return deepFreeze({
     ...config,
     steps,
     stacks,
     reviewMap,
-    ...(dod ? { dod } : {}),
     pushGuard: config.pushGuard ?? { protected: [...DEFAULT_PROTECTED] },
-    dataPaths: config.dataPaths ?? {},
-    toolPrefixes: config.toolPrefixes ?? [],
     commands: commandsOf(config),
     packs,
     packCommands: packCommandsOf(config, fail),
-    precheck,
-    ...(config.docs !== undefined ? { docs: docsOf(config.docs, fail) } : {}),
     ...(config.score !== undefined ? { score: scoreOf(config.score) } : {}),
-    ...(config.nightly !== undefined ? { nightly: nightlyOf(config, fail) } : {}),
-    ...(config.selection !== undefined
-      ? { selection: selectionOf(config, fail) }
-      : {}),
+    ...(config.mutations !== undefined ? { mutations: { rebuild: [], limitS: 300, ...config.mutations } } : {}),
   });
 }
 
-// toolPrefixes: path prefixes whose files are an input of every step (unless dataPaths narrows them).
-// registryFile(path): whether a path is mutation-registry data. stackHint(stepId): the command that
-// diagnoses a stack step. splitHint (in reviewMap): the pointer printed beside a size warning.
+// stackHint(stepId): the command that diagnoses a red stack step.
 function validateHooks(config) {
-  const { toolPrefixes, registryFile, stackHint } = config;
-  if (
-    toolPrefixes !== undefined &&
-    !(
-      Array.isArray(toolPrefixes) &&
-      toolPrefixes.every((p) => typeof p === 'string')
-    )
-  )
-    fail('toolPrefixes', 'must be an array of path prefixes');
-  if (registryFile !== undefined && typeof registryFile !== 'function')
-    fail('registryFile', 'must be a function of a repo path');
-  if (stackHint !== undefined && typeof stackHint !== 'function')
+  if (config.stackHint !== undefined && typeof config.stackHint !== 'function')
     fail('stackHint', 'must be a function of a step id');
-  const hint = config.reviewMap?.splitHint;
-  if (hint !== undefined && typeof hint !== 'string')
-    fail('reviewMap.splitHint', 'must be a string');
 }
 
 function validateCommands(commands) {
@@ -334,81 +265,6 @@ function validateCommands(commands) {
   }
 }
 
-export const MUTATION_KEYS = Object.freeze([
-  'dir',
-  'receipts',
-  'area',
-  'fieldOrder',
-  'legacy',
-  'rebuild',
-  'childEnv',
-  'reuseEnv',
-  'kinds',
-]);
-
-const isStr = (v) => typeof v === 'string' && v !== '';
-// prettier-ignore
-const isRelDir = (v) => isStr(v) && !v.startsWith('/') && !/^[A-Za-z]:/.test(v) && !v.split(/[\\/]/).includes('..');
-
-// `mutations` configures the mutation engine (kinds, rebuild rules, child env, registry folder).
-// `packs` and `commands` stay top-level keys: a pack's kinds and harnesses come from the pack.
-function validateMutations(m) {
-  if (!isObject(m)) fail('mutations', 'must be an object');
-  for (const k of Object.keys(m))
-    if (!MUTATION_KEYS.includes(k)) fail(`mutations.${k}`, 'unknown key');
-  if (m.dir !== undefined) {
-    // prettier-ignore
-    if (!isRelDir(m.dir)) fail('mutations.dir', 'must be a relative directory path');
-  }
-  if (m.receipts !== undefined) {
-    if (!isObject(m.receipts) || !isStr(m.receipts.ticket) || !isStr(m.receipts.registry))
-      fail('mutations.receipts', 'must be { ticket: string, registry: string }');
-  }
-  if (m.area !== undefined && typeof m.area !== 'function')
-    fail('mutations.area', 'must be a function of an entry');
-  if (
-    m.fieldOrder !== undefined &&
-    !(Array.isArray(m.fieldOrder) && m.fieldOrder.every(isStr))
-  )
-    fail('mutations.fieldOrder', 'must be an array of field names');
-  if (m.legacy !== undefined && m.legacy !== null) {
-    if (
-      !isObject(m.legacy) ||
-      typeof m.legacy.files !== 'function' ||
-      typeof m.legacy.atRef !== 'function'
-    )
-      fail('mutations.legacy', 'must be null or { files(), atRef(ref, root) }');
-  }
-  if (m.rebuild !== undefined) {
-    if (!Array.isArray(m.rebuild)) fail('mutations.rebuild', 'must be an array');
-    m.rebuild.forEach((r, i) => {
-      const at = `mutations.rebuild[${i}]`;
-      for (const f of ['files', 'cmd', 'io', 'flag', 'drift', 'note'])
-        if (!isStr(r?.[f])) fail(`${at}.${f}`, 'must be a non-empty string');
-      if (r.unlessTest !== undefined && !(r.unlessTest instanceof RegExp))
-        fail(`${at}.unlessTest`, 'must be a RegExp');
-      if (r.limitS !== undefined && !(Number.isInteger(r.limitS) && r.limitS > 0))
-        fail(`${at}.limitS`, 'must be a positive integer');
-    });
-  }
-  if (m.childEnv !== undefined) {
-    const drop = m.childEnv?.drop;
-    if (!(Array.isArray(drop) && drop.every(isStr)))
-      fail('mutations.childEnv.drop', 'must be an array of variable names');
-  }
-  if (m.reuseEnv !== undefined) {
-    if (!isObject(m.reuseEnv) || !Object.values(m.reuseEnv).every((v) => typeof v === 'string'))
-      fail('mutations.reuseEnv', 'must be an object of string values');
-  }
-  if (m.kinds !== undefined) {
-    if (!isObject(m.kinds)) fail('mutations.kinds', 'must be an object');
-    for (const [name, k] of Object.entries(m.kinds)) {
-      // prettier-ignore
-      if (typeof k?.name !== 'string' || typeof k.runs !== 'boolean' || typeof k.shape !== 'function') fail(`mutations.kinds.${name}`, 'needs name, runs and shape(entry)');
-    }
-  }
-}
-
 function validatePacks(packs) {
   if (!Array.isArray(packs)) fail('packs', 'must be an array');
   packs.forEach((p, i) => {
@@ -416,51 +272,6 @@ function validatePacks(packs) {
     // prettier-ignore
     if (typeof p?.name !== 'string' || typeof p?.version !== 'string') fail(at, 'a pack needs a string name and version');
   });
-}
-
-function validatePrecheck(list) {
-  if (!Array.isArray(list)) fail('precheck', 'must be an array');
-  list.forEach((c, i) => {
-    const at = `precheck[${i}]`;
-    if (typeof c === 'function') return;
-    if (typeof c?.id !== 'string' || !c.id)
-      fail(at, 'id must be a non-empty string');
-    if (typeof c.cmd !== 'string' && typeof c.cmd !== 'function')
-      fail(at, 'cmd must be a string or a function of { base }');
-    if (typeof c.fix !== 'string') fail(at, 'fix must be a string');
-  });
-}
-
-function validateExtras(config) {
-  if (config.base !== undefined && !BRANCH_NAME.test(String(config.base)))
-    fail('base', 'must be a git ref ([A-Za-z0-9._/-])');
-  const fu = config.followUps;
-  if (fu !== undefined) {
-    if (!isObject(fu) || typeof fu.dir !== 'string' || !fu.dir)
-      fail('followUps', 'must be { dir: string, pointer?: string }');
-    if (fu.pointer !== undefined && typeof fu.pointer !== 'string')
-      fail('followUps.pointer', 'must be a string');
-  }
-  if (config.roles !== undefined) {
-    if (!isObject(config.roles)) fail('roles', 'must be an object');
-    for (const [role, r] of Object.entries(config.roles)) {
-      const at = `roles.${role}`;
-      if (
-        !Array.isArray(r?.owns) ||
-        !r.owns.every((g) => typeof g === 'string')
-      )
-        fail(at, 'owns must be an array of globs');
-      if (r.axis !== undefined && typeof r.axis !== 'string')
-        fail(at, 'axis must be a string');
-    }
-  }
-  const sk = config.skills;
-  if (sk !== undefined) {
-    if (!isObject(sk)) fail('skills', 'must be an object');
-    for (const k of ['lock', 'dir'])
-      if (sk[k] !== undefined && typeof sk[k] !== 'string')
-        fail(`skills.${k}`, 'must be a string');
-  }
 }
 
 function validateRatchets(ratchets) {
@@ -473,11 +284,24 @@ function validateRatchets(ratchets) {
     if (!isObject(entry)) fail(at, 'must be an object');
     if (typeof entry.check !== 'function')
       throw new Error(`gate.config: ${at}.check must be a function`);
-    if (entry.group !== undefined && entry.group !== 'check')
-      fail(`${at}.group`, "must be 'check'");
     if (entry.baseline !== undefined && typeof entry.baseline !== 'string')
       fail(`${at}.baseline`, 'must be a string');
   }
+}
+
+const MUTATION_KEYS = ['dir', 'rebuild', 'limitS', 'defer', 'lock'];
+
+function validateMutations(m) {
+  if (!isObject(m) || typeof m.dir !== 'string' || !m.dir) fail('mutations', 'must be { dir: string }');
+  for (const k of Object.keys(m))
+    if (!MUTATION_KEYS.includes(k)) fail(`mutations.${k}`, `unknown key (known: ${MUTATION_KEYS.join(', ')})`);
+  const rebuildOk = (r) => isGlobList(r?.files) && typeof r.cmd === 'string' && r.cmd;
+  if (m.rebuild !== undefined && !(Array.isArray(m.rebuild) && m.rebuild.every(rebuildOk)))
+    fail('mutations.rebuild', 'must be [{ files: globs, cmd: string }]');
+  if (m.limitS !== undefined && !(Number.isInteger(m.limitS) && m.limitS > 0))
+    fail('mutations.limitS', 'must be a positive integer (seconds)');
+  if (m.defer !== undefined && !(m.defer instanceof RegExp)) fail('mutations.defer', 'must be a RegExp over `test`');
+  if (m.lock !== undefined && typeof m.lock !== 'boolean') fail('mutations.lock', 'must be true or false');
 }
 
 function validateServices(stacks, stepIds) {
@@ -510,7 +334,7 @@ function validateReviewMap(rm) {
     ids.add(r.id);
     if (!TIERS.includes(r.tier))
       fail(at, `tier must be one of ${TIERS.join(', ')}`);
-    if (typeof r.reason !== 'string') fail(at, 'reason must be a string');
+    if (typeof r.reason !== 'string' && typeof r.reason !== 'function') fail(at, 'reason must be a string or a function of the file');
     if (typeof r.match !== 'function') fail(at, 'match must be a function');
   });
   if (!Array.isArray(rm.sizeExcluded))
@@ -526,11 +350,8 @@ function validateReviewMap(rm) {
     // prettier-ignore
     if (typeof h?.line !== 'string' || h.line === '' || !(typeof h.match === 'string' || h.match instanceof RegExp)) fail(at, 'humanLines need { match, line }');
   });
-  for (const k of ['warn', 'oversize'])
-    if (!Number.isInteger(rm[k]) || rm[k] <= 0)
-      fail(`reviewMap.${k}`, 'must be a positive integer');
-  if (rm.warn >= rm.oversize)
-    fail('reviewMap.warn', 'must be below reviewMap.oversize');
+  if (!Number.isInteger(rm.warn) || rm.warn <= 0)
+    fail('reviewMap.warn', 'must be a positive integer');
 }
 
 function validateDod(dod) {
@@ -540,12 +361,6 @@ function validateDod(dod) {
     fail('dod.files', 'must be a non-empty array of globs');
   if (!files.every((g) => typeof g === 'string' && g))
     fail('dod.files', 'every glob must be a non-empty string');
-  if (typeof dod.contract !== 'string' || !dod.contract.includes('{id}'))
-    fail('dod.contract', 'must be a path containing {id}');
-  if (typeof dod.human !== 'string' || !dod.human)
-    fail('dod.human', 'must be a non-empty string');
-  if (!(dod.oversize instanceof RegExp))
-    fail('dod.oversize', 'must be a RegExp');
 }
 
 function validatePushGuard(guard) {
@@ -565,8 +380,6 @@ function validatePushGuard(guard) {
         `"${String(n)}" is not a branch name ([A-Za-z0-9._/-])`,
       );
 }
-
-const REQUIRED_KEYS = ['reviewMap', 'dod'];
 
 /**
  * Import <root>/gate.config.mjs and validate its default export again, so a plain
@@ -589,8 +402,6 @@ export async function loadGateConfig(root = ROOT) {
     fail('gate.config.mjs', 'must default-export defineGate({...})');
   // packCommands is derived from packs by defineGate, so a frozen gate carries it back in.
   const { packCommands: _derived, ...config } = exported;
-  for (const key of REQUIRED_KEYS)
-    if (config[key] === undefined) fail(key, 'missing');
   if (!Array.isArray(config.steps) || config.steps.length === 0)
     fail('steps', 'missing or empty');
   return defineGate(config);

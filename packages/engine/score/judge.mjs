@@ -64,7 +64,7 @@ export function judge(v, cfg) {
     reasons.push(`new file score ${v.score.toFixed(2)} < ${cfg.newFileMin}`);
   // An existing file fails only on a mutant that survives on a line this branch
   // changed. A whole-file score below base is a warning (see `warnings`): it can
-  // come from lines nobody touched, and the nightly rotation re-checks them.
+  // come from lines nobody touched.
   if (!v.isNew && (v.survivedOnChanged ?? 0) > 0)
     reasons.push(`${v.survivedOnChanged} surviving mutant(s) on changed lines`);
   if (!v.isNew && v.noCoverageOnChanged > 0)

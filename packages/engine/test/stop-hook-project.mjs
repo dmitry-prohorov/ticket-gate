@@ -1,6 +1,6 @@
 // Test helper (not a test): a throwaway git project with a Definition-of-Done file whose box is
 // ticked on the working tree, for tests that spawn the Stop hook (`ticket-gate hook stop`).
-// It writes the receipt, the history file, the ticket files and the follow-up folder the hook reads.
+// It writes the receipt, the history file and the ticket files the hook reads.
 // Nothing here names a real consumer; every path is synthetic.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,7 +11,7 @@ import {
   BIN,
   CONFIG_URL,
   gateProject,
-} from "./mutations/__tests__/gate-project.mjs";
+} from "./gate-project.mjs";
 
 const ENGINE = join(import.meta.dirname, "..");
 const url = (rel) => JSON.stringify(pathToFileURL(join(ENGINE, rel)).href);
@@ -27,9 +27,7 @@ export default defineGate({
     step({ id: 'check', when: true, cmd: 'run check', reuse: false }),
     step({ id: 'coverage', when: true, cmd: 'run coverage', reuse: { deny: [] } }),
   ],
-  dod: { files: ['plans/phase-*.md'], contract: 'plans/contracts/{id}.md' },
-  followUps: { dir: 'plans/follow-ups' },
-  reviewMap: { splitHint: 'split the ticket' },
+  dod: { files: ['plans/phase-*.md'] },
 });
 `;
 
@@ -57,7 +55,6 @@ export function inProject(dir, code) {
 export function stopHookProject({ config = CONFIG, files = {} } = {}) {
   const p = gateProject({
     config,
-    registry: null,
     files: {
       [PHASE]: OPEN,
       ".ticket-gate/tree.json": '{"exclude":["plans"]}\n',

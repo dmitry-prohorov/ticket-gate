@@ -23,14 +23,13 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { bin, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { bin, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL } from "./scratch-project.mjs";
 import {
   STALE_EMPTY_MS,
   gateLock,
   lockPath,
   readLock,
-  readReleased,
   reapStale,
   release,
   tryTake,
@@ -148,14 +147,13 @@ test("P81 S-7 an empty lock dir is held under 10 s and stale after", () => {
   assert.equal(existsSync(path), true, "the empty dir is still the lock");
   assert.equal(reapStale(path, { now: later }), true);
   assert.equal(existsSync(path), false);
-  assert.equal(readReleased(path).stale, true);
 });
 
-test("P81 S-9 a nested take is nested, its release keeps the outer lock; an unknown owner throws", () => {
+test("P81 S-9 a nested take is nested and its release keeps the outer lock", () => {
   const path = newLock();
   const outer = take(path, "nightly", { pid: livePid() });
   const nested = tryTake(path, {
-    owner: "verify:ticket",
+    owner: "ticket-gate verify",
     cwd: "/work/b",
     pid: process.pid,
     env: { [OWNER_ENV]: outer.holder.id },
@@ -165,12 +163,6 @@ test("P81 S-9 a nested take is nested, its release keeps the outer lock; an unkn
   assert.equal(release(path, nested.holder), false);
   assert.equal(existsSync(path), true, "the outer lock survives");
   assert.equal(json(join(path, "owner.json")).id, outer.holder.id);
-  assert.equal(readReleased(path), null);
-
-  assert.throws(
-    () => take(newLock(), "bogus"),
-    /unknown stack lock owner: bogus/,
-  );
 });
 
 test("P81 reapStale race a lock re-taken after the dead holder was read is not removed", () => {
@@ -193,7 +185,7 @@ test("P81 reapStale race a lock re-taken after the dead holder was read is not r
     calls += 1;
     if (calls === 1) {
       b = tryTake(path, {
-        owner: "verify:ticket",
+        owner: "ticket-gate verify",
         pid: 22222,
         cwd: "/work/b",
         env: {},
@@ -218,7 +210,7 @@ test("P81 reapStale race a lock re-taken after the dead holder was read is not r
 
 test("P81 reaping guard a stale guard clears, a fresh one blocks, a reap leaves none", () => {
   const path = newLock();
-  take(path, "verify:ticket", { pid: deadPid() });
+  take(path, "ticket-gate verify", { pid: deadPid() });
   const guard = `${path}.reaping`;
   mkdirSync(guard);
   assert.equal(reapStale(path), false, "a fresh guard blocks");
@@ -238,36 +230,27 @@ test("P81 reaping guard a stale guard clears, a fresh one blocks, a reap leaves 
   assert.equal(existsSync(guard), false, "a reap removes its own guard");
 });
 
-test("P81 VL-4 no nightlyStatus the wait message names no nightly command unless configured", () => {
+test("P81 VL-4 the wait message names the holder and the configured verify command", () => {
   const path = newLock();
   hold(path);
   let t = Date.parse("2026-01-15T01:00:00.000Z");
-  const env = {
-    TICKET_GATE_STACK_LOCK_WAIT_S: "2",
-    TICKET_GATE_STACK_LOCK_POLL_S: "1",
-    TICKET_GATE_STACK_LOCK_PRINT_S: "1",
-  };
-  const acquire = (commands) =>
-    gateLock({
-      path,
-      env: { ...env },
-      now: () => t,
-      sleep: (ms) => {
-        t += ms;
-      },
-      log: () => {},
-      ...(commands ? { commands } : {}),
-    }).acquire();
-  const got = acquire();
+  const got = gateLock({
+    path,
+    env: {
+      TICKET_GATE_STACK_LOCK_WAIT_S: "2",
+      TICKET_GATE_STACK_LOCK_POLL_S: "1",
+      TICKET_GATE_STACK_LOCK_PRINT_S: "1",
+    },
+    now: () => t,
+    sleep: (ms) => {
+      t += ms;
+    },
+    log: () => {},
+    commands: { verify: "make verify" },
+  }).acquire();
   assert.equal(got.ok, false);
-  assert.doesNotMatch(got.summary, /undefined|shows the nightly/);
-  assert.match(
-    got.summary,
-    /Wait for it to finish, then rerun ticket-gate verify\./,
-  );
-  const set = acquire({ nightlyStatus: "make nightly" });
-  assert.equal(set.ok, false);
-  assert.match(set.summary, /\(make nightly shows the nightly\)/);
+  assert.match(got.summary, /nightly running since/);
+  assert.match(got.summary, /Wait for it to finish, then rerun make verify\./);
 });
 
 // One stack `st`; `preflight` is its health step, planned when a stack step is selected.
@@ -300,7 +283,7 @@ export default defineGate({
 `;
 
 test("P81 VL-2 a verify run with a live holder waits, then fails preflight naming it", () => {
-  const p = gateProject({ config: STACK_CONFIG, registry: null });
+  const p = gateProject({ config: STACK_CONFIG });
   p.put("db/x.sql", "x\n");
   const path = newLock();
   hold(path, "nightly");
@@ -329,12 +312,10 @@ test("P81 VL-2 a verify run with a live holder waits, then fails preflight namin
 });
 
 test("P81 VL-5 a gate killed by SIGINT leaves a dead-pid lock; no signal handler in the verify modules", async () => {
-  const skip = new Set(["serve.mjs", join("mutations", "cli.mjs")]);
   const files = readdirSync(ENGINE, { recursive: true }).filter(
     (f) =>
       f.endsWith(".mjs") &&
-      !f.split("/").some((seg) => seg === "test" || seg === "node_modules") &&
-      !skip.has(f),
+      !f.split("/").some((seg) => seg === "test" || seg === "node_modules"),
   );
   assert.ok(files.includes("lock.mjs") && files.includes("run.mjs"));
   for (const f of files)
@@ -365,7 +346,6 @@ test("P81 VL-5 a gate killed by SIGINT leaves a dead-pid lock; no signal handler
     child.on("exit", () => reject(new Error(`child exited early: ${buf}`)));
   });
   assert.equal(existsSync(path), true);
-  const killedAt = Date.now();
   const exit = new Promise((resolve) =>
     child.on("exit", (code, sig) => resolve({ code, sig })),
   );
@@ -376,27 +356,6 @@ test("P81 VL-5 a gate killed by SIGINT leaves a dead-pid lock; no signal handler
 
   const got = tryTake(path, { owner: "nightly", cwd: "/x", env: {} });
   assert.equal(got.ok, true, "a dead-pid lock is taken over");
-  const rel = json(`${path}.released.json`);
-  assert.equal(rel.stale, true);
-  assert.equal(rel.owner, "verify:ticket");
-  assert.ok(Date.parse(rel.lastReleasedAt) >= killedAt - 1000);
-});
-
-// ---- round 1 review: cases the public suite did not bite on ----
-
-test("P81 VL-6 a refused mutate leaves the holder's lock and its owner.json id as they were", () => {
-  const { dir } = gateProject();
-  const path = join(dir, ".turbo", "stack.lock");
-  const holder = hold(path, "verify:ticket");
-  const before = readFileSync(join(path, "owner.json"), "utf8");
-  // the child env is PATH and HOME only, so it carries no lock variable
-  const r = bin(dir, ["mutate", "--registry", "--all"]);
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /stack lock held: verify:ticket running since/);
-  assert.equal(existsSync(path), true, "the holder's lock is still there");
-  assert.equal(json(join(path, "owner.json")).id, holder.id);
-  assert.equal(readFileSync(join(path, "owner.json"), "utf8"), before);
-  assert.equal(readReleased(path), null);
 });
 
 test("P81 S-3 reapStale returns false for a live holder and keeps its lock, true for a dead one and removes it", () => {
@@ -405,7 +364,6 @@ test("P81 S-3 reapStale returns false for a live holder and keeps its lock, true
   assert.equal(reapStale(live), false);
   assert.equal(existsSync(live), true);
   assert.equal(json(join(live, "owner.json")).id, owner.id);
-  assert.equal(readReleased(live), null);
 
   const dead = newLock();
   const gone = tryTake(dead, {
@@ -417,8 +375,6 @@ test("P81 S-3 reapStale returns false for a live holder and keeps its lock, true
   assert.equal(gone.ok, true);
   assert.equal(reapStale(dead), true);
   assert.equal(existsSync(dead), false);
-  assert.equal(readReleased(dead).stale, true);
-  assert.equal(readReleased(dead).pid, gone.holder.pid);
   // nothing held: nothing to reap
   assert.equal(reapStale(newLock()), false);
 });

@@ -6,45 +6,6 @@ import { test } from "node:test";
 
 import { PHASE, stopHookProject } from "./stop-hook-project.mjs";
 
-const OVERSIZE = { oversize: true, size: { lines: 1600, level: "oversize" } };
-const TWO = "## X-01 thing\n\n- [x] do it\n\n## X-02 other\n\n- [ ] more\n";
-const waiver = (...lines) =>
-  `# X-01\n\n## 1. Scope\n\n${lines.join("\n")}\n\n## 2. Surface\n`;
-const fuId = (n) => `FU${n}`;
-const fuFile = (n) =>
-  `---\nid: ${fuId(n)}\nstatus: open\nowner: someone\n---\nthing.\n`;
-
-test("GT-1 an oversize receipt with no waiver blocks and names the waiver line", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt(OVERSIZE);
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /oversize-accepted/);
-  assert.match(out.reason, /1600/);
-});
-
-test("GT-M2 a move-only waiver with unmatched lines left blocks and names the move check", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({ ...OVERSIZE, moveProof: { unmatched: 1, base: "b" } });
-  r.put("plans/contracts/X-01.md", waiver("- oversize-accepted: move-only"));
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /ticket-gate move-check/);
-});
-
-test("GT-M3 a move-only line among other waiver lines still binds", () => {
-  const r = stopHookProject();
-  r.put("src/new.txt", "hello\n");
-  r.receipt({ ...OVERSIZE, moveProof: { unmatched: 1, base: "b" } });
-  r.put(
-    "plans/contracts/X-01.md",
-    waiver("oversize-accepted: big", "- oversize-accepted: move-only (split)"),
-  );
-  assert.equal(r.gate()?.decision, "block");
-});
-
 test("GS-1 a tick committed on a tree in the history approves although the receipt is now stale", () => {
   const r = stopHookProject();
   r.history(r.commitWork());
@@ -66,40 +27,6 @@ test("GS-3 a tick committed together with unverified code is not settled", () =>
   const out = r.gate();
   assert.equal(out?.decision, "block");
   assert.match(out.reason, /stale/);
-});
-
-test("GS-6 the follow-up check sees only unsettled ticket ids", () => {
-  const r = stopHookProject();
-  r.put(
-    "plans/contracts/X-01.md",
-    `# X-01\n\n### 8.0 Closes\n\n- **${fuId(1)}** closes: thing\n`,
-  );
-  r.put(`plans/follow-ups/${fuId(1)}.md`, fuFile(1));
-  r.history(r.commitWork(TWO));
-  r.put(PHASE, TWO.replace("- [ ] more", "- [x] more"));
-  r.receipt();
-  assert.equal(r.gate(), null);
-});
-
-test("GS-7 the oversize check sees only unsettled ids and headless state", () => {
-  const r = stopHookProject();
-  r.history(r.commitWork(`- [x] headless\n\n${TWO}`));
-  r.put(PHASE, `- [x] headless\n\n${TWO.replace("- [ ] more", "- [x] more")}`);
-  r.put(
-    "plans/contracts/X-02.md",
-    "# X-02\n\n## 1. Scope\n\n- oversize-accepted: big\n",
-  );
-  r.receipt(OVERSIZE);
-  assert.equal(r.gate(), null);
-});
-
-test("GS-8 a settled human tick still blocks", () => {
-  const r = stopHookProject();
-  r.history(r.commitWork("## X-01 thing\n\n- [x] do it (human)\n"));
-  r.receipt();
-  const out = r.gate();
-  assert.equal(out?.decision, "block");
-  assert.match(out.reason, /human steps/);
 });
 
 test("GS-9 a corrupt history line does not fail settlement", () => {

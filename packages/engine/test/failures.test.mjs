@@ -45,7 +45,7 @@ test("FV-12 a step lists at most MAX_ENTRIES entries and counts the rest", () =>
   );
   assert.match(
     md,
-    /^- \.\.\. and 5 more \(full output: the verify:ticket log\)$/m,
+    /^- \.\.\. and 5 more \(full output: \.turbo\/verify-steps\/\)$/m,
   );
 });
 
