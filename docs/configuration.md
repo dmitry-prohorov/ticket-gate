@@ -195,7 +195,7 @@ reach: UI, SQL, end-to-end specs, scripts.
 
 ```js
 mutations: {
-  dir: 'mutations',                                                       // *.json, entries below
+  dir: 'mutations',                                                       // *.json, subfolders too; entries below
   rebuild: [{ files: ['supabase/migrations/**'], cmd: 'supabase db reset' }],   // run with the defect in, and after it is out
   defer: /playwright/,                                                    // tests `--changed` leaves to `--all`
   limitS: 300,                                                            // per command

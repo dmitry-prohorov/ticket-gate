@@ -47,6 +47,14 @@ test('MU-1 a test that goes red kills its mutation, one that stays green is name
   assert.equal(statSync(join(p.dir, 'src/guard.mjs')).mode & 0o777, 0o755);
 });
 
+test('MU-1b entries in subfolders are read; the source names the file', () => {
+  const p = project({ top: NEG }, { files: { 'mutations/src/deep/guard.json': JSON.stringify({ 'T-9/deep': { ...NEG, find: 'n < 1' } }) } });
+  const r = mutate(p, '--check');
+  assert.equal(r.status, 1);
+  assert.match(r.out, /1 mutation\(s\) no longer apply/);
+  assert.match(r.out, /T-9\/deep \(mutations\/src\/deep\/guard\.json\)/);
+});
+
 test('MU-2 an entry that no longer applies is an error before anything runs; --check only looks', () => {
   const p = project({
     ok: NEG,

@@ -5,7 +5,7 @@
 // back. It covers what a generated-mutant tool (`ticket-gate score`) does not reach: UI, SQL,
 // end-to-end specs, scripts.
 //
-// `<mutations.dir>/*.json` holds { "<id>": { file, find, replace, test, testFile? } }. `find` must
+// Every `.json` file under `<mutations.dir>` holds { "<id>": { file, find, replace, test, testFile? } }. `find` must
 // occur once in the file (white space may differ), so an entry cannot silently miss its line. Other
 // fields are the project's own. `testFile` is only needed when `test` does not name the file.
 import { execFileSync, spawn } from 'node:child_process';
@@ -46,7 +46,8 @@ export function restoreLeftover() {
 /** { id: entry } of every registry file; an id used twice throws. */
 export function readRegistry(dir) {
   const out = new Map();
-  for (const name of readdirSync(join(ROOT, dir)).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort()) {
+  const names = readdirSync(join(ROOT, dir), { recursive: true }).map((n) => n.split('\\').join('/'));
+  for (const name of names.filter((n) => /(^|\/)[^./][^/]*\.json$/.test(n)).sort()) {
     let entries;
     try {
       entries = JSON.parse(read(join(dir, name)));
