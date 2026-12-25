@@ -118,7 +118,7 @@ test('ET-3 a planted ticket id in checks/ and in packages/react is reported', ()
     cpSync(GATE_DIR, gate, { recursive: true });
     cpSync(join(GATE_DIR, '..', 'react'), react, { recursive: true });
     for (const [dir, rel] of [
-      [gate, join('checks', 'surface.mjs')],
+      [gate, join('checks', 'duplication.mjs')],
       [react, 'compiler.mjs'],
     ])
       for (const text of ['// INFRA-99: a ticket id', '// docs/tasks/x.md']) {

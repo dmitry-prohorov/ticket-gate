@@ -6,10 +6,10 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "exports": {
+    ".": "./compiler.mjs",
     "./*": "./*",
     "./package.json": "./package.json"
   },
-  "imports": { "#engine/*": "@ticket-gate/engine/*" },
   "dependencies": { "@ticket-gate/engine": "0.1.0-rc.1" },
   "files": ["*", "!test"],
   "repository": {

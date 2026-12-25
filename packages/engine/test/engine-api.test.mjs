@@ -1,8 +1,8 @@
 // Run by `pnpm test:tools`. INFRA-45 EA-1..EA-12: the engine API a second project's
 // gate.config.mjs needs (step, globRe, glob `when`, units, function health, a stop list,
-// human lines, packs, defaults, the precheck slot, baseRef). Synthetic configs only: no
+// human lines, packs, defaults, baseRef). Synthetic configs only: no
 // project-specific step, path or command appears here. Cases that need the engine's own
-// config (digest, precheck, baseRef) run it in a throwaway git repo under os.tmpdir().
+// config (digest, baseRef) run it in a throwaway git repo under os.tmpdir().
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -66,17 +66,12 @@ const SIMPLE = `import { defineGate, step } from './tools/gate/config.mjs';
 export default defineGate({
   packs: [{ name: 'p', version: '1' }],
   steps: [step({ id: 'a', when: true, cmd: 'x', reuse: { deny: [] } })],
-  precheck: [
-    { id: 'p1', cmd: 'echo one', fix: 'fix one <ID>' },
-    { id: 'p2', cmd: ({ base }) => 'echo ' + base, fix: 'fix two' },
-  ],
 });
 `;
 
-test('EA-1 step fills why, notRun, summary and limitS and never reuse', () => {
-  const st = step({ id: 'a', when: true, cmd: 'x', reuse: false });
+test('EA-1 step fills why, summary, limitS and reuse: false', () => {
+  const st = step({ id: 'a', when: true, cmd: 'x' });
   assert.equal(st.why, 'selected by when');
-  assert.equal(st.notRun, 'not selected by when');
   assert.equal(st.limitS, 600);
   assert.equal(st.reuse, false);
   assert.equal(st.summary('one\n\ntwo \n'), 'two');
@@ -87,13 +82,12 @@ test('EA-1 step fills why, notRun, summary and limitS and never reuse', () => {
     when: true,
     cmd: 'x',
     why: 'w',
-    notRun: 'n',
     limitS: 5,
     summary: () => 'mine',
   });
   assert.deepEqual(
-    [own.why, own.notRun, own.limitS, own.summary('z')],
-    ['w', 'n', 5, 'mine'],
+    [own.why, own.limitS, own.summary('z')],
+    ['w', 5, 'mine'],
   );
   // summary: { pick } is pick() over the output.
   const picked = step({
@@ -103,10 +97,10 @@ test('EA-1 step fills why, notRun, summary and limitS and never reuse', () => {
     summary: { pick: [/ok/] },
   });
   assert.equal(picked.summary('start\nit is ok 3\ntail'), 'it is ok 3');
-  // reuse stays opt-in; a human step carries no limitS.
-  assert.equal('reuse' in step({ id: 'a', when: true, cmd: 'x' }), false);
+  // A human step carries neither limitS nor reuse.
   const human = step({ id: 'h', when: true, cmd: 'x', human: true });
   assert.equal(human.limitS, undefined);
+  assert.equal(human.reuse, undefined);
   assert.doesNotThrow(() => defineGate({ steps: [human] }));
 });
 
@@ -128,7 +122,7 @@ test('EA-2 defineGate accepts the 4.2 surface and rejects its malformed forms', 
       step({ id: 'h', when: false, cmd: 'by hand', human: true }),
     ],
     stacks: {
-      st: { health: (run) => `up ${run}`, start: 'go', lock: { path: 'l' } },
+      st: { health: (run) => `up ${run}`, lock: { path: 'l' } },
     },
     stopOnRedBefore: ['b', 'c'],
     reviewMap: {
@@ -138,10 +132,7 @@ test('EA-2 defineGate accepts the 4.2 surface and rejects its malformed forms', 
         { match: /\.sql$/, line: 'read the sql' },
       ],
     },
-    dod: { files: ['docs/**/*.md'], contract: 'docs/{id}.md' },
-    roles: { dev: { owns: ['src/**'], axis: 'BUG' } },
-    skills: { dir: '.skills', lock: 'skills.lock' },
-    precheck: [{ id: 'p', cmd: 'x', fix: 'y' }],
+    dod: { files: ['docs/**/*.md'] },
   };
   assert.doesNotThrow(() => defineGate(surface));
   const bad = (over, re) =>
@@ -184,30 +175,8 @@ test('EA-2 defineGate accepts the 4.2 surface and rejects its malformed forms', 
   // An unknown key, and a sizeExcluded entry that is neither a glob nor a rule id.
   bad({ stopOnRedBfore: 'a' }, /stopOnRedBfore: unknown key/);
   bad({ reviewMap: { sizeExcluded: ['ZZ'] } }, /sizeExcluded.*"ZZ"/);
-  bad({ roles: { dev: { owns: 'src' } } }, /roles\.dev/);
-  bad({ precheck: [{ id: 'p', cmd: 'x' }] }, /precheck\[0\]: fix/);
-});
-
-test('EA-3 a non-human step without limitS still throws', () => {
-  const plain = {
-    id: 'a',
-    when: true,
-    cmd: 'x',
-    why: 'w',
-    notRun: 'n',
-    summary: () => 'ok',
-    reuse: false,
-  };
-  assert.throws(
-    () => defineGate({ steps: [plain] }),
-    /limitS must be a positive integer/,
-  );
-  assert.doesNotThrow(() => defineGate({ steps: [{ ...plain, limitS: 9 }] }));
-  // step() never supplies reuse: a step it builds without one fails V4.
-  assert.throws(
-    () => defineGate({ steps: [step({ id: 'a', when: true, cmd: 'x' })] }),
-    /reuse must be false/,
-  );
+  bad({ roles: {} }, /roles: unknown key/);
+  bad({ precheck: [] }, /precheck: unknown key/);
 });
 
 test('EA-4 a glob when selects only on a matching path', () => {
@@ -295,7 +264,6 @@ test('EA-6 the planner calls units select and cmd', async () => {
     one({ mode: 'affected', why: 'nothing affected', units: [] }),
   );
   assert.deepEqual(ids(none.steps), []);
-  assert.equal(none.notRun[0].notRun, 'nothing affected');
   // a full selection runs
   assert.deepEqual(
     ids(plan(one({ mode: 'full', why: 'w', units: [] })).steps),
@@ -401,19 +369,11 @@ test('EA-9 a function health is planned and a stack needs no reset', () => {
 test('EA-10 defaults are the safe ones', () => {
   const g = defineGate({
     steps: [s('a')],
-    dod: { files: ['docs/*.md'], contract: 'docs/{id}.md' },
-    reviewMap: {},
   });
   assert.deepEqual(g.pushGuard.protected, ['main', 'master']);
-  assert.equal(g.dod.human, '(human)');
-  assert.ok(g.dod.oversize.test('- oversize-accepted: because'));
-  assert.ok(g.dod.oversize.test('oversize-accepted: because'));
-  assert.ok(!g.dod.oversize.test('oversize-accepted:'));
-  assert.deepEqual(
-    [g.reviewMap.rules, g.reviewMap.warn, g.reviewMap.oversize],
-    [[], 800, 1500],
-  );
-  assert.deepEqual([g.dataPaths, g.precheck, g.packs], [{}, [], []]);
+  assert.equal(g.dod, undefined);
+  assert.deepEqual([g.reviewMap.rules, g.reviewMap.warn], [[], 800]);
+  assert.deepEqual(g.packs, []);
   // an explicit empty guard is still refused, not defaulted
   assert.throws(
     () => defineGate({ steps: [s('a')], pushGuard: { protected: [] } }),
@@ -421,38 +381,16 @@ test('EA-10 defaults are the safe ones', () => {
   );
 });
 
-test('EA-11 precheck entries run in order with base and ticket filled', async () => {
-  const { dir } = engineRepo(SIMPLE);
-  const got = inRepo(
-    dir,
-    `const { runPrecheck } = await import('./tools/gate/precheck.mjs');
-     const cmds = [];
-     const logs = [];
-     const io = {
-       run: (cmd) => { cmds.push(cmd); return { code: cmd === 'echo one' ? 1 : 0, out: 'bad' }; },
-       log: (l) => logs.push(l),
-       branch: () => 'main',
-       registry: () => new Map(),
-       baseRegistry: () => new Map(),
-     };
-     const code = await runPrecheck({ base: 'BASE1', ticket: 'T-9' }, io);
-     console.log(JSON.stringify({ code, first: cmds.slice(0, 2), logs }));`,
-  );
-  assert.equal(got.code, 1);
-  assert.deepEqual(got.first, ['echo one', 'echo BASE1']);
-  assert.match(got.logs[0], /precheck p1: FAIL .*Fix: fix one T-9$/);
-  assert.equal(got.logs[1], 'precheck p2: ok');
-});
-
-test('EA-12 baseRef prefers the configured base', () => {
+test('EA-12 baseRef takes the configured base, local or on origin, and throws when there is none', () => {
   const { dir, git } = engineRepo(SIMPLE, 'trunk');
   const want = git('merge-base', 'trunk', 'HEAD');
   const got = inRepo(
     dir,
     `const { baseRef } = await import('./tools/gate/tree.mjs');
-     console.log(JSON.stringify({ configured: baseRef('trunk'), none: baseRef() }));`,
+     const failure = (name) => { try { return baseRef(name); } catch (e) { return e.message; } };
+     console.log(JSON.stringify({ configured: baseRef('trunk'), none: failure(), typo: failure('trnk') }));`,
   );
   assert.equal(got.configured, want);
-  // no main, no origin/main and no preferred ref: HEAD
-  assert.equal(got.none, 'HEAD');
+  assert.match(got.none, /^no base: none of main, origin\/main, master, origin\/master shares history with HEAD/);
+  assert.match(got.typo, /^no base: none of trnk, origin\/trnk /);
 });

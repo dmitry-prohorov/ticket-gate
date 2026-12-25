@@ -33,7 +33,7 @@ const configDir = (newFileMin, withScore = true) => {
   scope: /^pkg\\/src\\//,
   packageDir: 'pkg',
   newFileMin: ${newFileMin},
-  baseInstall: { cmd: 'true', args: [], label: 'install', hint: 'npm ci', marker: '.done' },
+  baseInstall: 'true',
   adapter: stryker({ branchCmd: ['true'], packageDir: 'pkg', config: 's.json', reportPath: 'r.json' }),
 }`
     : null;

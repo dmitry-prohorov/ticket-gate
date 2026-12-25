@@ -9,9 +9,10 @@ import { INSTALL_MARKER, ensureBaseInstall } from './__tests__/demo.mjs';
 test('MS-B1 a base dir with node_modules but no marker is reinstalled and marked', () => {
   const dir = baseDir();
   let calls = 0;
-  ensureBaseInstall(dir, 'abc123', () => {
+  ensureBaseInstall(dir, 'abc123', 'npm ci', (cmd, cwd) => {
     calls += 1;
-    return { status: 0 };
+    assert.deepEqual([cmd, cwd], ['npm ci', dir]);
+    return 0;
   });
   assert.equal(calls, 1);
   assert.equal(readFileSync(join(dir, INSTALL_MARKER), 'utf8'), 'abc123');
@@ -21,18 +22,18 @@ test('MS-B2 a marked dir is not reinstalled; a failed install leaves no marker',
   const marked = baseDir();
   writeFileSync(join(marked, INSTALL_MARKER), 'abc123');
   let calls = 0;
-  ensureBaseInstall(marked, 'abc123', () => {
+  ensureBaseInstall(marked, 'abc123', 'npm ci', () => {
     calls += 1;
-    return { status: 0 };
+    return 0;
   });
   assert.equal(calls, 0);
   const fresh = baseDir();
-  ensureBaseInstall(fresh, 'def456', () => ({ status: 0 }));
+  ensureBaseInstall(fresh, 'def456', 'true');
   assert.equal(readFileSync(join(fresh, INSTALL_MARKER), 'utf8'), 'def456');
   const failed = baseDir();
   assert.throws(
-    () => ensureBaseInstall(failed, 'abc123', () => ({ status: 1 })),
-    /exited 1/,
+    () => ensureBaseInstall(failed, 'abc123', 'exit 3'),
+    /exited 3\. Run it by hand: cd .+ && exit 3/,
   );
   assert.equal(existsSync(join(failed, INSTALL_MARKER)), false);
 });

@@ -84,7 +84,7 @@ export function publishProblems(src) {
   const packPos = c.indexOf('packages/supabase-next --provenance');
   const reactPos = c.indexOf('packages/react --provenance');
   if (enginePos === -1 || packPos === -1 || enginePos > packPos) problems.push('the engine must publish before the pack');
-  if (reactPos === -1 || reactPos < packPos) problems.push('the react package must publish after the pack');
+  if (reactPos === -1 || reactPos < packPos) problems.push('the react package must publish after the supabase-next pack');
   return problems;
 }
 

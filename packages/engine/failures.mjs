@@ -160,13 +160,6 @@ export function parseFailures(out) {
         found.push(entry('turbo', task, tasks.join(' | ')));
     } else if ((m = CHECK_FAILED.exec(line))) {
       detail = `check:${m[1]}`;
-    } else if (/^Duplicate export names/.test(line)) {
-      found.push(entry('check', 'check:lib-exports', line));
-    } else if (
-      /^\S+: web=.* mobile=/.test(line) ||
-      /^stale allowlist entry/.test(line)
-    ) {
-      found.push(entry('check', 'check:lib-exports', line));
     } else if (DUP_HEADER.test(line) || DUP_LINE.test(line)) {
       found.push(entry('check', 'check:dup', line));
     } else if (COMPILER.test(line)) {
@@ -223,7 +216,7 @@ function renderEntry(e) {
 export function renderFailures({ treeHash, ranAt, failures, stoppedBy }) {
   const lines = [
     // prettier-ignore
-    stoppedBy ? `# verify:ticket failures - stopped before the stack steps: ${stoppedBy} red` : '# verify:ticket failures',
+    stoppedBy ? `# ticket-gate verify failures - stopped before the stack steps: ${stoppedBy} red` : '# ticket-gate verify failures',
     '',
     `treeHash: ${treeHash}   ranAt: ${ranAt}`,
   ];
@@ -235,7 +228,7 @@ export function renderFailures({ treeHash, ranAt, failures, stoppedBy }) {
     for (const e of shown) lines.push(renderEntry(e));
     if (entries.length > MAX_ENTRIES)
       lines.push(
-        `- ... and ${entries.length - MAX_ENTRIES} more (full output: the verify:ticket log)`,
+        `- ... and ${entries.length - MAX_ENTRIES} more (full output: .turbo/verify-steps/)`,
       );
   }
   return `${lines.join('\n')}\n`;

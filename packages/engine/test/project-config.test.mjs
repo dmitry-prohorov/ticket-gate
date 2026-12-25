@@ -38,13 +38,7 @@ test('PC-1 the gate config is the project root gate.config.mjs unless TICKET_GAT
   const root = scratch('pc-root', "export default { which: 'root' };");
   const other = scratch('pc-other', "export default { which: 'other' };");
   assert.deepEqual(loaded(root), { which: 'root', root });
-  // An absolute override wins; the project root stays the working directory's.
   assert.deepEqual(loaded(root, { TICKET_GATE_CONFIG_DIR: other }), { which: 'other', root });
-  // A relative override resolves against the working directory, and works with no config at the root.
-  const bare = scratch('pc-bare');
-  mkdirSync(join(bare, 'sub'));
-  writeFileSync(join(bare, 'sub', 'gate.config.mjs'), "export default { which: 'rel' };");
-  assert.equal(loaded(bare, { TICKET_GATE_CONFIG_DIR: 'sub' }).which, 'rel');
 });
 
 test('PC-2 TICKET_GATE_ROOT pins the project root over the walk; unset, the walk is unchanged', () => {
@@ -55,11 +49,10 @@ test('PC-2 TICKET_GATE_ROOT pins the project root over the walk; unset, the walk
   // Unset (or empty): the nearest ancestor with a config is the root.
   assert.equal(loaded(inner).root, outer);
   // Set: the root is that directory, an ancestor's config is not adopted.
-  assert.equal(loaded(inner, { TICKET_GATE_ROOT: pinned, TICKET_GATE_CONFIG_DIR: outer }).root, pinned);
+  writeFileSync(join(pinned, 'gate.config.mjs'), "export default { which: 'pinned' };");
+  assert.equal(loaded(inner, { TICKET_GATE_ROOT: pinned }).root, pinned);
   // A relative value resolves against the working directory.
   mkdirSync(join(inner, 'rel'));
-  assert.equal(
-    loaded(inner, { TICKET_GATE_ROOT: 'rel', TICKET_GATE_CONFIG_DIR: outer }).root,
-    join(inner, 'rel'),
-  );
+  writeFileSync(join(inner, 'rel', 'gate.config.mjs'), "export default { which: 'rel' };");
+  assert.equal(loaded(inner, { TICKET_GATE_ROOT: 'rel' }).root, join(inner, 'rel'));
 });

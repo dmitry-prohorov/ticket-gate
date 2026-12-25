@@ -15,7 +15,6 @@ import {
   classify,
   parseDockerPs,
   projectId,
-  runBounded,
   waitReady,
 } from './__tests__/stack-preflight-cli.mjs';
 
@@ -369,40 +368,6 @@ test('SP-R5 an endpoint that never answers within the wait ends with its problem
   assert.equal(once.problems.length, 1);
 });
 
-test('SP-B1 runBounded past its limit: timedOut, code 124, the grandchild is dead', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sp-b1-'));
-  const pidFile = join(dir, 'pid');
-  const started = Date.now();
-  const r = await runBounded(`sleep 30 & echo $! > ${pidFile}; wait`, {
-    limitS: 1,
-  });
-  assert.equal(r.timedOut, true);
-  assert.equal(r.code, 124);
-  assert.ok(Date.now() - started < 7000);
-  const pid = Number(readFileSync(pidFile, 'utf8').trim());
-  let alive = true;
-  for (let i = 0; i < 20 && alive; i += 1) {
-    try {
-      process.kill(pid, 0);
-      await new Promise((r2) => setTimeout(r2, 100));
-    } catch {
-      alive = false;
-    }
-  }
-  assert.equal(alive, false, 'the grandchild survived the group kill');
-});
-
-test('SP-B2 runBounded within its limit returns the output and exit code, and a step that exits 124 is not timedOut', async () => {
-  const ok = await runBounded('echo hi; echo err >&2', { limitS: 10 });
-  assert.deepEqual([ok.code, ok.timedOut], [0, false]);
-  assert.match(ok.out, /hi/);
-  assert.match(ok.out, /err/);
-  const own = await runBounded('exit 124', { limitS: 10 });
-  assert.deepEqual([own.code, own.timedOut], [124, false]);
-  const nolimit = await runBounded('exit 3');
-  assert.equal(nolimit.code, 3);
-});
-
 test('SP-C1 CLI: bad --steps or --wait exits 2 with the usage', () => {
   const cli = join(import.meta.dirname, '__tests__', 'stack-preflight-cli.mjs');
   for (const args of [
@@ -416,41 +381,4 @@ test('SP-C1 CLI: bad --steps or --wait exits 2 with the usage', () => {
     assert.match(r.stderr, /usage: node tools\/stack-preflight\.mjs/);
   }
   assert.ok(existsSync(cli));
-});
-
-test('SP-MR1 mutation-registry is a known step that needs the e2e services and port 3000', async () => {
-  assert.deepEqual(REQUIRED['mutation-registry'], REQUIRED.e2e);
-  assert.deepEqual(parseArgs(['--steps=e2e,mutation-registry']).steps, [
-    'e2e',
-    'mutation-registry',
-  ]);
-  assert.match(parseArgs(['--steps=bogus']).error, /unknown step id bogus/);
-  const MR = { steps: ['mutation-registry'] };
-  // a missing realtime container is reported, as for e2e
-  const noRealtime = stack(psText({ realtime: null }));
-  const r = await checkStack(MR, noRealtime);
-  assert.ok(
-    r.problems.some((p) => /realtime/.test(p)),
-    r.problems.join('\n'),
-  );
-  // Mailpit, port 3000 and the web env are probed for it too
-  const probed = [];
-  const io = fakeIo({
-    probe: async (u) => {
-      probed.push(u);
-      return u.includes('54324') ? null : 200;
-    },
-    portHolder: async () => ({ pid: 7, cwd: '/c' }),
-    hasWebEnv: () => false,
-  });
-  const bad = await checkStack(MR, io);
-  assert.ok(probed.some((u) => u.includes('54324')));
-  assert.ok(bad.problems.some((p) => p.startsWith('Mailpit')));
-  assert.ok(bad.problems.some((p) => p.startsWith('port 3000')));
-  assert.ok(bad.problems.includes(NO_WEB_ENV));
-  assert.deepEqual(await checkStack(MR, fakeIo()), {
-    problems: [],
-    warnings: [],
-    transient: false,
-  });
 });

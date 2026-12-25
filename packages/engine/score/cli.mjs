@@ -1,6 +1,6 @@
 // The command line of the mutation score gate.
 //
-//   <score command> --base=<ref> [--root=<dir>]
+//   ticket-gate score --base=<ref> [--root=<dir>]
 //        [--report=<path> --base-report=<path>] [--files=<p,...>]
 //
 // Exit 0: pass (or nothing to mutate). 1: a file failed the rule. 2: the
@@ -21,6 +21,8 @@ import {
 import { renderSurvivors, reportFiles } from './survivors.mjs';
 import { mutationTargets } from './targets.mjs';
 
+const SURVIVORS = '.turbo/mutation-survivors.md';
+
 /** Runs the gate; returns the exit code. `cfg` is the project config, `root` the default repo root. */
 export function runScore(argv, cfg, root0) {
   const opt = (name) =>
@@ -30,7 +32,7 @@ export function runScore(argv, cfg, root0) {
   const adapter = cfg.adapter;
   if (!baseArg) {
     console.error(
-      `mutation: FAIL --base=<ref> is required. Run: ${cfg.commands.score} --base=<BASE sha>`,
+      'mutation: FAIL --base=<ref> is required. Run: ticket-gate score --base=<BASE sha>',
     );
     return 2;
   }
@@ -57,20 +59,11 @@ export function runScore(argv, cfg, root0) {
       cfg,
     );
     if (!targets.length) {
-      console.log(`mutation: ${cfg.noTargets} vs ${sha7}`);
+      console.log(`mutation: no file in the score scope changed vs ${sha7}`);
       return 0;
     }
 
     let bad = 0;
-    for (const t of targets)
-      for (const d of adapter.disablesWithoutReason(
-        readFileSync(join(root, t), 'utf8'),
-      )) {
-        console.log(
-          `mutation: FAIL ${t}:${d.line}: Stryker disable without a reason`,
-        );
-        bad++;
-      }
 
     const isNew = Object.fromEntries(
       targets.map((t) => [t, !gitOk(root, ['cat-file', '-e', `${sha}:${t}`])]),
@@ -80,7 +73,8 @@ export function runScore(argv, cfg, root0) {
     // `force`: the confirming run, which ignores the incremental file and re-tests every mutant.
     const reportPath = opt('report') ?? join(root, adapter.reportPath);
     const branchReport = (force) => {
-      if (!opt('report')) adapter.runBranch({ root, files: targets, force });
+      if (!opt('report'))
+        adapter.runBranch({ root, files: targets, force });
       return readReport(reportPath, 'branch');
     };
     const baseReportOf = (force) => {
@@ -93,17 +87,23 @@ export function runScore(argv, cfg, root0) {
 
     const diffOf = (path) =>
       git(root, ['diff', '-U0', '--no-renames', '--no-color', sha, '--', path]);
+    // Head lines each target changed vs base; null for a new file (every line counts).
+    const changedLines = Object.fromEntries(
+      targets.map((t) => [
+        t,
+        isNew[t] ? null : parseChangedLines(diffOf(t)),
+      ]),
+    );
     const verdictsOf = (report, baseReport) => {
       const branchFiles = reportFiles(report, cfg.packageDir);
       const baseFiles = reportFiles(baseReport, cfg.packageDir);
       return targets.map((path) => {
         const mutants = branchFiles[path]?.mutants ?? [];
         const s = scoreFile(mutants);
-        const baseScore = baseFiles[path]
-          ? scoreFile(baseFiles[path].mutants).score
-          : 100;
+        const baseScore = baseFiles[path] ? scoreFile(baseFiles[path].mutants).score : 100;
+        const changed = changedLines[path];
+        // The raw diff maps base lines to head lines for regressed mutants.
         const diff = isNew[path] ? null : diffOf(path);
-        const changed = diff === null ? null : parseChangedLines(diff);
         const onChanged = (status) =>
           mutants.filter(
             (m) =>
@@ -161,13 +161,13 @@ export function runScore(argv, cfg, root0) {
       newDisables,
       packageDir: cfg.packageDir,
     });
-    const survivorsFile = join(root, cfg.survivors);
+    const survivorsFile = join(root, SURVIVORS);
     mkdirSync(dirname(survivorsFile), { recursive: true });
     writeFileSync(survivorsFile, md);
     process.stdout.write(md);
     if (bad)
       console.log(
-        `mutation: survivors are in ${cfg.survivors}; ${cfg.handoff}, then rerun: ${cfg.commands.score} --base=${sha7}`,
+        `mutation: survivors are in ${SURVIVORS}; add or fix the tests that should kill them, then rerun: ticket-gate score --base=${sha7}`,
       );
     console.log(summaryLine(verdicts));
     return bad ? 1 : 0;

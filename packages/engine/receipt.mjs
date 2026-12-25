@@ -12,8 +12,7 @@ export function buildReceipt({
   results,
   size,
   base,
-  shadow = null,
-  moveProof = null,
+  moved = [],
 }) {
   return {
     treeHash,
@@ -22,9 +21,8 @@ export function buildReceipt({
     ok,
     results,
     size: { lines: size.lines, level: size.level },
-    oversize: size.level === 'oversize',
-    shadow,
-    moveProof,
+    // Paths that changed while the run was going; `treeHash` is the tree before it.
+    ...(moved.length ? { moved } : {}),
   };
 }
 

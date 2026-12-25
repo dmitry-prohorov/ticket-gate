@@ -17,14 +17,14 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { bin, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { bin, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL, enterScratchProject } from "./scratch-project.mjs";
 import { stopHookProject } from "./stop-hook-project.mjs";
 
 const ENGINE = join(import.meta.dirname, "..");
 
 // One stack `st`; `seed` is planned only when a step that needs a fresh seed runs. A stack step's
-// failure names `echo <id>`. The precheck is a function of the ticket ids the gate resolves.
+// failure names `echo <id>`.
 const SCRATCH = `import { defineGate, step } from ${JSON.stringify(CONFIG_URL)};
 const plain = (id, when, cmd = 'true') => step({ id, when, cmd, reuse: false });
 const onStack = (id, when, extra = {}) =>
@@ -47,17 +47,6 @@ export default defineGate({
   },
   stopOnRedBefore: 'seed',
   stackHint: (id) => 'echo ' + id,
-  mutations: {},
-  precheck: [
-    (ctx) =>
-      ctx.ids.flatMap((id) =>
-        ['--dry-run', '--typecheck'].map((f) => ({
-          id: id + ' ' + f,
-          cmd: 'probe ' + id + ' ' + f,
-          fix: 'fix ' + id,
-        })),
-      ),
-  ],
 });
 `;
 
@@ -68,7 +57,6 @@ const { allTasksLines, defineGate, loadGateConfig, pick, step } = await import(
 );
 const { planFor, planSteps } = await import("../plan.mjs");
 const { parseTimeouts } = await import("../cli.mjs");
-const { runPrecheck } = await import("../precheck.mjs");
 const { buildResults, runInShell } = await import("../run.mjs");
 const { buildReceipt, receiptOk } = await import("../receipt.mjs");
 const { renderSummary, formatMs } = await import("../summary.mjs");
@@ -79,11 +67,7 @@ const {
   ledgerLines,
   newestLedgerLine,
   readLedger,
-  seedHistory,
 } = await import("../ledger.mjs");
-const { bindSetup } = await import("../mutations/project.mjs");
-const { resolveSetup } = await import("../mutations/kinds.mjs");
-const { registryDryLine, registryPlan } = await import("../mutations/gate.mjs");
 
 const dirs = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -156,25 +140,13 @@ const stackGate = ({ reuse = false } = {}) => {
       s("seed", false, { cmd: "reset" }),
       s("integration", ["db/**"]),
       s("e2e", ["web/**"]),
-      step({
-        id: "mr",
-        when: false,
-        cmd: "run mr",
-        reuse: false,
-        stack: "st",
-        option: "registry",
-      }),
     ],
     stacks: {
       st: {
         reset: {
           step: "seed",
-          before: ["e2e", "mr"],
+          before: ["e2e"],
           satisfiedBy: ["db"],
-          note: {
-            steps: ["e2e"],
-            text: (by) => `seed: fresh (reset in ${by} step)`,
-          },
         },
         health: {
           step: "preflight",
@@ -205,26 +177,8 @@ export default defineGate({
 });
 `;
 const spawnProject = (aCmd) => {
-  const p = gateProject({ config: spawnConfig(aCmd), registry: null });
-  return p;
+  return gateProject({ config: spawnConfig(aCmd) });
 };
-
-test("P81 VT-P3d b a stack reset note appends its text naming the step that did the reset", () => {
-  const config = stackGate();
-  const alone = byId(plan(config, ["web/x"]).steps, "e2e");
-  assert.match(
-    alone.summary("3 passed"),
-    /3 passed; seed: fresh \(reset in seed step\)$/,
-  );
-  const withDb = byId(plan(config, ["db/m.sql", "web/x"]).steps, "e2e");
-  assert.match(
-    withDb.summary("3 passed"),
-    /3 passed; seed: fresh \(reset in db step\)$/,
-  );
-  // a step the note does not list keeps its own summary
-  const db = byId(plan(config, ["db/m.sql", "web/x"]).steps, "db");
-  assert.equal(db.summary("3 passed"), "3 passed");
-});
 
 test("P81 --skip human step a skipped human step keeps mode human", () => {
   const config = defineGate({
@@ -323,7 +277,7 @@ test("P81 VT-S3 summary no unselected steps prints no Not selected line", () => 
   assert.deepEqual(renderSummary([res("a", "ok")], []), ["a: ok"]);
 });
 
-test("P81 VT-S4 a dry run lists the MACHINE paths only with --review-map=full", () => {
+test("P81 VT-S4 a dry run counts the MACHINE paths; review-map --full lists them", () => {
   const p = spawnProject();
   p.put("web/x", "x\n");
   const json = () =>
@@ -333,19 +287,9 @@ test("P81 VT-S4 a dry run lists the MACHINE paths only with --review-map=full", 
   assert.ok(!plain.out.includes("web/x"));
   assert.match(plain.out, /^Machine: 1 files, 1 lines \(full list: /m);
   assert.ok(json().files.some((x) => x.path === "web/x"));
-  const full = bin(p.dir, ["verify", "--dry-run", "--review-map=full"]);
+  const full = bin(p.dir, ["review-map", "--full"]);
   assert.equal(full.status, 0, full.out);
   assert.ok(full.out.includes("web/x"));
-  assert.ok(json().files.some((x) => x.path === "web/x"));
-});
-
-test("P81 VT-S5 an unknown --review-map value exits 2 and writes no receipt", () => {
-  const p = spawnProject();
-  p.put("web/x", "x\n");
-  const r = bin(p.dir, ["verify", "--review-map=all"]);
-  assert.equal(r.status, 2, r.out);
-  assert.match(r.out, /--review-map/);
-  assert.equal(existsSync(join(p.dir, ".turbo", "ticket-verify.json")), false);
 });
 
 test("P81 VT-F1 b a result has exactly the keys id, cmd, status, summary and ms; a skip row has no ms", () => {
@@ -386,29 +330,8 @@ test("P81 VT-F3 buildReceipt has exactly the receipt keys in order and trims the
     "ok",
     "results",
     "size",
-    "oversize",
-    "shadow",
-    "moveProof",
   ]);
   assert.deepEqual(r.size, { lines: 3, level: "ok" });
-});
-
-test("P81 VH-5 seedHistory seeds a missing history once from a green receipt, a second call writes nothing", () => {
-  const d = tmp("p81-vh5-");
-  const receipt = join(d, "receipt.json");
-  const file = join(d, "h.jsonl");
-  writeFileSync(receipt, JSON.stringify(greenReceipt(3)));
-  assert.equal(seedHistory(file, receipt), true);
-  assert.deepEqual(
-    lines(file).map((l) => JSON.parse(l)),
-    [{ treeHash: "hash-3", ranAt: "run-3" }],
-  );
-  writeFileSync(receipt, JSON.stringify(greenReceipt(4)));
-  assert.equal(seedHistory(file, receipt), false);
-  assert.deepEqual(
-    lines(file).map((l) => JSON.parse(l).treeHash),
-    ["hash-3"],
-  );
 });
 
 test("P81 VH-8 appendHistory keeps the valid lines past a corrupt one and appends", () => {
@@ -437,7 +360,7 @@ test("P81 runInShell noise a step returns its status and its stdout and stderr, 
 });
 
 test("P81 gate killed by signal a gate killed by SIGTERM takes its running step with it", async () => {
-  const p = gateProject({ registry: null });
+  const p = gateProject();
   const logDir = tmp("p81-orphan-");
   const pidFile = join(logDir, "pid");
   const runUrl = pathToFileURL(join(ENGINE, "run.mjs")).href;
@@ -815,113 +738,6 @@ test("P81 V-2 b a newly ticked box with no receipt blocks at the Stop hook", () 
   assert.equal(r.gate(), null);
 });
 
-const precheckWorld = ({ branch, reg, baseReg, baseThrows = false }) => {
-  const cmds = [];
-  const io = {
-    run: (cmd) => {
-      cmds.push(cmd);
-      return { code: 0, out: "" };
-    },
-    log: () => {},
-    branch: () => branch,
-    registry: () => new Map(Object.entries(reg)),
-    baseRegistry: () => {
-      if (baseThrows) throw new Error("no base registry");
-      return new Map(Object.entries(baseReg ?? {}));
-    },
-  };
-  return { io, probes: () => cmds.filter((c) => /^probe \S+ --/.test(c)) };
-};
-const live = { entry: {} };
-
-test("P81 V-3d precheck picks the ticket ids that get per-ticket checks: branch, added keys, unreadable base, --ticket, retired", async () => {
-  const both = (id) => [`probe ${id} --dry-run`, `probe ${id} --typecheck`];
-  // (a) the branch ticket, when live, gets both checks
-  const a = precheckWorld({
-    branch: "chore/AAA-01-thing",
-    reg: { "AAA-01/M1": live, "OTHER-1/M1": live },
-    baseReg: { "AAA-01/M1": live, "OTHER-1/M1": live },
-  });
-  await runPrecheck({ base: "b", ticket: undefined }, a.io);
-  assert.deepEqual(a.probes(), both("AAA-01"));
-  // (b) a ticket whose keys are new against the base is added, even off a ticket branch
-  const b = precheckWorld({
-    branch: "feat",
-    reg: { "NEW-1/M1": live, "OLD-1/M1": live },
-    baseReg: { "OLD-1/M1": live },
-  });
-  await runPrecheck({ base: "b", ticket: undefined }, b.io);
-  assert.deepEqual(b.probes(), both("NEW-1"));
-  // (b2) an unreadable base counts every key as new
-  const b2 = precheckWorld({
-    branch: "feat",
-    reg: { "OLD-1/M1": live },
-    baseThrows: true,
-  });
-  await runPrecheck({ base: "b", ticket: undefined }, b2.io);
-  assert.deepEqual(b2.probes(), both("OLD-1"));
-  // (c) --ticket wins over the branch and the added keys
-  const c = precheckWorld({
-    branch: "chore/AAA-01-thing",
-    reg: { "AAA-01/M1": live, "BBB-2/M1": live, "NEW-1/M1": live },
-    baseReg: { "AAA-01/M1": live, "BBB-2/M1": live },
-  });
-  await runPrecheck({ base: "b", ticket: "BBB-2" }, c.io);
-  assert.deepEqual(c.probes(), both("BBB-2"));
-  // (d) an id with no live entry, unknown or retired, gets no per-ticket check
-  const d = precheckWorld({
-    branch: "chore/GONE-9-thing",
-    reg: { "RET-1/M1": { entry: { retired: true } } },
-    baseReg: {},
-  });
-  await runPrecheck({ base: "b", ticket: undefined }, d.io);
-  assert.deepEqual(d.probes(), []);
-  const d2 = precheckWorld({ branch: "feat", reg: {}, baseReg: {} });
-  await runPrecheck({ base: "b", ticket: "NOPE-1" }, d2.io);
-  assert.deepEqual(d2.probes(), []);
-});
-
-// ---- the mutation-registry step ----
-
-test("P81 VT-MR6b registryPlan defers the Playwright-backed keys: they neither select the step nor count", () => {
-  // A harness that claims a Playwright test command and defers it to a slower run.
-  bindSetup(
-    resolveSetup({
-      packs: [
-        {
-          name: "synthetic",
-          mutationHarnesses: [
-            {
-              claims: (e) => /playwright/.test(e.test ?? ""),
-              defer: { label: "Playwright-backed", to: "the nightly" },
-            },
-          ],
-        },
-      ],
-    }),
-  );
-  const entries = () =>
-    new Map([
-      ["T/M1", { entry: { kind: "patch", test: "x exec playwright test a" } }],
-      ["T/M2", { entry: { kind: "patch", test: "node --test x.test.mjs" } }],
-    ]);
-  const sel =
-    (...keys) =>
-    () =>
-      keys.map((key) => ({ key, rules: ["guard"] }));
-  const both = registryPlan("b", sel("T/M1", "T/M2"), entries);
-  assert.deepEqual(
-    [both.when, both.keys, both.deferred],
-    [true, ["T/M2"], ["T/M1"]],
-  );
-  const pw = registryPlan("b", sel("T/M1"), entries);
-  assert.deepEqual([pw.when, pw.keys, pw.deferred], [false, [], ["T/M1"]]);
-  assert.match(
-    registryDryLine(both),
-    /1 selected \(T\/M2\), 1 Playwright-backed deferred to the nightly/,
-  );
-});
-
 // ---- the gate config ----
 
 const stepOf = (id, extra = {}) => ({
@@ -929,7 +745,6 @@ const stepOf = (id, extra = {}) => ({
   when: true,
   cmd: `run ${id}`,
   why: "why",
-  notRun: "not run",
   summary: () => "ok",
   limitS: 10,
   reuse: { deny: [] },
@@ -941,16 +756,14 @@ const baseConfig = (over = {}) => ({
     pg: { health: { step: "db", preflight: () => "a", ready: () => "b" } },
   },
   stopOnRedBefore: "db",
-  dataPaths: { "data/": ["db"] },
   ...over,
 });
 const throws = (cfg, re) => assert.throws(() => defineGate(cfg), re);
 
-test("P81 GC-8 defineGate freezes the config, its steps, its data paths and its deny lists", () => {
+test("P81 GC-8 defineGate freezes the config, its steps and its deny lists", () => {
   const g = defineGate(baseConfig());
   assert.ok(Object.isFrozen(g), "config");
   assert.ok(Object.isFrozen(g.steps[0]), "step");
-  assert.ok(Object.isFrozen(g.dataPaths), "dataPaths");
   assert.ok(Object.isFrozen(g.steps[0].reuse.deny), "deny list");
 });
 
@@ -966,14 +779,12 @@ test("P81b pick and allTasksLines read coloured output as plain text", () => {
   assert.equal(allTasksLines("\x1b[1mTasks:\x1b[0m 2 successful"), "Tasks: 2 successful");
 });
 
-test("P81 GC-P3 planned steps carry no limitS, reuse, stack or option key", () => {
+test("P81 GC-P3 planned steps carry no limitS, reuse or stack key", () => {
   const config = stackGate({ reuse: { deny: [] } });
-  const { steps, notRun } = plan(config, ["db/m.sql", "web/x"], {
-    registry: { when: true, count: 1 },
-  });
+  const { steps, notRun } = plan(config, ["db/m.sql", "web/x"]);
   assert.ok(steps.length > 3 && notRun.length > 0);
   for (const s of [...steps, ...notRun])
-    for (const key of ["limitS", "reuse", "stack", "option"])
+    for (const key of ["limitS", "reuse", "stack"])
       assert.equal(key in s, false, `${s.id} carries ${key}`);
 });
 
@@ -988,18 +799,10 @@ const reviewMapOf = (over = {}) => ({
   rules: [rule("H0"), rule("M1", { tier: "MACHINE" })],
   sizeExcluded: ["M1"],
   warn: 800,
-  oversize: 1500,
-  ...over,
-});
-const dodOf = (over = {}) => ({
-  files: ["plans/phase-*.md"],
-  contract: "plans/contracts/{id}.md",
-  human: "(human)",
-  oversize: /^oversize-accepted: \S/,
   ...over,
 });
 
-test("P81 INFRA-43 GC-1 reviewMap rejects a duplicate rule id, a bad tier or match, an unknown size exclusion and a warn at or above oversize", () => {
+test("P81 INFRA-43 GC-1 reviewMap rejects a duplicate rule id, a bad tier or match, an unknown size exclusion and a bad warn", () => {
   assert.doesNotThrow(() =>
     defineGate(baseConfig({ reviewMap: reviewMapOf() })),
   );
@@ -1012,17 +815,7 @@ test("P81 INFRA-43 GC-1 reviewMap rejects a duplicate rule id, a bad tier or mat
   bad({ rules: [rule("H0", { tier: "WHATEVER" })] }, /reviewMap\.rules.*tier/);
   bad({ rules: [rule("H0", { match: "x" })] }, /reviewMap\.rules.*match/);
   bad({ sizeExcluded: ["ZZ"] }, /reviewMap\.sizeExcluded.*"ZZ"/);
-  bad({ warn: 1500 }, /reviewMap\.warn.*below/);
-  bad({ warn: 2000 }, /reviewMap\.warn.*below/);
-});
-
-test("P81 INFRA-43 GC-2 dod needs a contract path with {id} and an oversize RegExp", () => {
-  assert.doesNotThrow(() => defineGate(baseConfig({ dod: dodOf() })));
-  const bad = (over, re) => throws(baseConfig({ dod: dodOf(over) }), re);
-  bad({ files: [] }, /dod\.files/);
-  bad({ files: [3] }, /dod\.files/);
-  bad({ contract: "plans/contract.md" }, /dod\.contract.*\{id\}/);
-  bad({ oversize: "oversize" }, /dod\.oversize.*RegExp/);
+  bad({ warn: 0 }, /reviewMap\.warn/);
 });
 
 test("P81 INFRA-43 GC-3 pushGuard refuses an empty list and a protected name with a metacharacter", () => {
@@ -1078,9 +871,8 @@ test("P81 INFRA-43 GC-5 loadGateConfig rejects an invalid, a missing and a throw
   );
   // a plain object that never went through defineGate is checked again
   const plain = (names) => `export default {
-  steps: [{ id: 'a', when: true, cmd: 'x', why: 'w', notRun: 'n', summary: () => 'ok', limitS: 5, reuse: false }],
-  reviewMap: { rules: [], sizeExcluded: [], warn: 800, oversize: 1500 },
-  dod: { files: ['plans/*.md'], contract: 'plans/{id}.md', human: '(human)', oversize: /^x/ },
+  steps: [{ id: 'a', when: true, cmd: 'x' }],
+  dod: { files: ['plans/*.md'] },
   pushGuard: { protected: ${JSON.stringify(names)} },
 };
 `;
@@ -1151,7 +943,7 @@ export default defineGate({
 `;
 
 test("P81 VT-P3a a dry run prints the reset line immediately before the line of the step that needs it", () => {
-  const p = gateProject({ config: STACK_DRY, registry: null });
+  const p = gateProject({ config: STACK_DRY });
   p.put("web/x", "x\n");
   const r = bin(p.dir, ["verify", "--dry-run"]);
   assert.equal(r.status, 0, r.out);
@@ -1170,7 +962,6 @@ test("P81 VH-1 the history line appended for a green receipt has exactly the key
   const receipt = greenReceipt(3, {
     size: { lines: 4 },
     base: "abc",
-    moveProof: null,
     results: [{ id: "a", status: "pass", digest: "D", summary: "ok" }],
   });
   assert.deepEqual(historyEntry(receipt), {
@@ -1184,7 +975,7 @@ test("P81 VH-1 the history line appended for a green receipt has exactly the key
   assert.deepEqual(got[0], { treeHash: "hash-3", ranAt: "run-3" });
 });
 
-test("P81 VH-4 an append or a seed leaves no .tmp file beside the history or the ledger", () => {
+test("P81 VH-4 an append leaves no .tmp file beside the history or the ledger", () => {
   const dir = tmp("p81-vh4-");
   const history = join(dir, ".turbo", "history.jsonl");
   appendHistory(history, greenReceipt(1));
@@ -1195,12 +986,6 @@ test("P81 VH-4 an append or a seed leaves no .tmp file beside the history or the
   appendLedger(ledger, [passLine("coverage", COVERAGE, "T1")]);
   assert.equal(existsSync(`${ledger}.tmp`), false);
   assert.equal(readLedger(ledger).length, 1);
-  const seeded = join(dir, ".turbo", "seeded.jsonl");
-  const receipt = join(dir, "receipt.json");
-  writeFileSync(receipt, JSON.stringify(greenReceipt(5)));
-  assert.equal(seedHistory(seeded, receipt), true);
-  assert.equal(existsSync(`${seeded}.tmp`), false);
-  assert.equal(lines(seeded).length, 1);
 });
 
 test("P81 VR-2 a pass line on another digest is not a match: the step runs, and the line on its own digest is the one reused", () => {
@@ -1260,7 +1045,7 @@ export default defineGate({
 `;
 
 test("P81 V-1d the steps a red run stopped are not written to the step ledger", () => {
-  const p = gateProject({ config: STOPPED, registry: null });
+  const p = gateProject({ config: STOPPED });
   p.put("web/x", "x\n");
   const r = bin(p.dir, ["verify"]);
   assert.equal(r.status, 1, r.out);
@@ -1274,20 +1059,6 @@ test("P81 V-1d the steps a red run stopped are not written to the step ledger", 
   assert.deepEqual(
     got.map((l) => [l.id, l.status]),
     [["a", "fail"]],
-  );
-});
-
-test("P81 V-2 a --precheck leaves an existing failures file as it was", () => {
-  const p = spawnProject();
-  p.put("src/new.txt", "x\n");
-  const failures = join(p.dir, ".turbo", "ticket-verify-failures.md");
-  mkdirSync(join(p.dir, ".turbo"), { recursive: true });
-  writeFileSync(failures, "# earlier failure summary\nkeep me\n");
-  const r = bin(p.dir, ["verify", "--precheck"]);
-  assert.equal(r.status, 0, r.out);
-  assert.equal(
-    readFileSync(failures, "utf8"),
-    "# earlier failure summary\nkeep me\n",
   );
 });
 

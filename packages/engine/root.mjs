@@ -31,3 +31,9 @@ function rootOrCwd() {
 }
 
 export const ROOT = rootOrCwd();
+
+/** The environment of a project command: like an npm script, it finds `node_modules/.bin`. */
+export const commandEnv = () => ({
+  ...process.env,
+  PATH: `${join(ROOT, 'node_modules', '.bin')}:${process.env.PATH ?? ''}`,
+});

@@ -1,8 +1,10 @@
 // The gate of this example project. `ticket-gate` finds it by walking up from the working directory.
 import { defineGate, step } from '@ticket-gate/engine';
 
+const asserts = (lines) => lines.filter((l) => /\bassert\b|\bexpect\(/.test(l)).length;
+
 export default defineGate({
-  // The branch the diff is measured against. A ref that does not exist falls back to HEAD.
+  // The branch the diff is measured against, local or on origin.
   base: 'main',
 
   // Run in order; a step runs only when its `when` matches a changed path.
@@ -26,7 +28,7 @@ export default defineGate({
   ],
 
   // Every changed path lands in exactly one tier; the first matching rule wins and an unmatched path is HUMAN.
-  // `match` gets the changed file: { path, added, removed, addedLines: [{ line, text }], depsChanged, ... }.
+  // `match` gets the changed file: { path, added, removed, addedLines: [{ line, text }], removedLines, depsChanged, ... }.
   reviewMap: {
     rules: [
       {
@@ -41,6 +43,13 @@ export default defineGate({
         reason: 'adds eval or new Function',
         match: ({ addedLines }) => addedLines.some(({ text }) => /\beval\(|new Function\(/.test(text)),
       },
+      {
+        id: 'weaker-test',
+        tier: 'HUMAN',
+        reason: 'a test lost an assertion',
+        match: ({ path, addedLines, removedLines }) =>
+          path.startsWith('test/') && asserts(removedLines) > asserts(addedLines.map((l) => l.text)),
+      },
       { id: 'gate', tier: 'HUMAN', reason: 'the gate itself', match: ({ path }) => path === 'gate.config.mjs' },
       { id: 'src', tier: 'GATED', reason: 'library code: covered by test', match: ({ path }) => path.startsWith('src/') },
       { id: 'tests', tier: 'MACHINE', reason: 'tests', match: ({ path }) => path.startsWith('test/') },
@@ -50,11 +59,8 @@ export default defineGate({
     sizeExcluded: ['tests', 'docs'],
   },
 
-  // The Definition of Done the Stop hook guards. A ticked line is attributed to the `## <ID>` heading above it.
-  dod: {
-    files: ['tickets/phase-*.md'],
-    contract: 'tickets/{id}.md',
-  },
+  // The Definition of Done the Stop hook guards: ticking a box here needs a green, current receipt.
+  dod: { files: ['tickets/phase-*.md'] },
 
   // Branches an agent may never push to (this is also the default).
   pushGuard: { protected: ['main', 'master'] },

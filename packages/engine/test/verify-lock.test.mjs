@@ -128,12 +128,11 @@ test("VK-3 buildResults releases the lock on pass, fail, timedOut and a throwing
   assert.equal(lock.released, 1, "throw: released once");
 });
 
-test("VK-4 gateLock acquires once the holder releases mid-wait (limit 5 s, release after 1 s) and removes its waiter file", () => {
+test("VK-4 gateLock acquires once the holder releases mid-wait (limit 5 s, release after 1 s)", () => {
   const path = newLock();
   const holder = hold(path);
   let t = Date.parse("2026-01-15T01:00:00.000Z");
   let sleeps = 0;
-  let waiterSeen = false;
   const logs = [];
   const env = tuning(5);
   const g = gateLock({
@@ -143,7 +142,6 @@ test("VK-4 gateLock acquires once the holder releases mid-wait (limit 5 s, relea
     sleep: (ms) => {
       sleeps += 1;
       t += ms;
-      waiterSeen ||= existsSync(join(`${path}.waiters`, `${process.pid}.json`));
       if (sleeps === 1) release(path, holder);
     },
     log: (s) => logs.push(String(s)),
@@ -151,7 +149,6 @@ test("VK-4 gateLock acquires once the holder releases mid-wait (limit 5 s, relea
   const got = g.acquire();
   assert.deepEqual(got, { ok: true });
   assert.ok(sleeps >= 1 && sleeps <= 2, `slept ${sleeps} times`);
-  assert.ok(waiterSeen, "a waiter file named by our pid existed while waiting");
   assert.ok(
     logs.some(
       (l) =>
@@ -160,16 +157,12 @@ test("VK-4 gateLock acquires once the holder releases mid-wait (limit 5 s, relea
     ),
     logs.join("\n"),
   );
-  const left = existsSync(`${path}.waiters`)
-    ? readdirSync(`${path}.waiters`)
-    : [];
-  assert.deepEqual(left, [], "waiter file removed once taken");
-  assert.match(env[OWNER_ENV], /^verify:ticket:\d+:\d+$/);
+  assert.match(env[OWNER_ENV], /^verify:\d+:\d+$/);
   g.release();
   assert.equal(existsSync(path), false, "release frees the lock");
 });
 
-test("VK-4 gateLock gives up after the wait limit naming the holder, and removes its waiter file", () => {
+test("VK-4 gateLock gives up after the wait limit naming the holder", () => {
   const path = newLock();
   hold(path);
   let t = Date.parse("2026-01-15T01:00:00.000Z");
@@ -191,20 +184,70 @@ test("VK-4 gateLock gives up after the wait limit naming the holder, and removes
     /^stack lock: nightly running since .+; waited \d+ min/,
   );
   assert.ok(sleeps >= 3, `waited the whole limit, slept ${sleeps} times`);
-  const left = existsSync(`${path}.waiters`)
-    ? readdirSync(`${path}.waiters`)
-    : [];
-  assert.deepEqual(left, []);
   assert.equal(existsSync(path), true, "the other holder keeps the lock");
 });
 
-test("EN-5b gateLock: env carries the owner under both names", () => {
-  const path = newLock();
-  const env = {};
-  const g = gateLock({ path, env, log: () => {} });
-  assert.deepEqual(g.acquire(), { ok: true });
-  const old = "F" + "P_STACK_LOCK_OWNER";
-  assert.match(env.TICKET_GATE_STACK_LOCK_OWNER, /^verify:ticket:\d+:\d+$/);
-  assert.equal(env[old], env.TICKET_GATE_STACK_LOCK_OWNER);
-  g.release();
+test("VK-5 buildResults takes the lock at the first health step when no preflight runs; a refused acquire fails that step and stops later stack steps", () => {
+  const health = (id) => ({ ...step(id), health: true });
+  const mk = () => ({ steps: [step("check"), health("org:health"), step("deploy"), step("apex")], notSelected: [] });
+  const lock = fakeLock(() => ({ ok: true }));
+  const ran = [];
+  buildResults(mk(), (s) => (ran.push(s.id), OK), { lock });
+  assert.deepEqual(ran, ["check", "org:health", "deploy", "apex"]);
+  assert.equal(lock.acquired, 1, "taken once, at the health step");
+  assert.equal(lock.released, 1);
+  const both = fakeLock(() => ({ ok: true }));
+  buildResults({ steps: [step("preflight"), health("org:health")], notSelected: [] }, () => OK, { lock: both });
+  assert.equal(both.acquired, 1, "preflight and health share one acquire");
+
+  const summary = "stack lock: another run holds the org alias";
+  const refused = fakeLock(() => ({ ok: false, summary }));
+  const ranRefused = [];
+  const r = buildResults(mk(), (s) => (ranRefused.push(s.id), OK), { lock: refused });
+  assert.deepEqual(ranRefused, ["check"], "check ran before the health step; nothing after it");
+  const h = r.results.find((x) => x.id === "org:health");
+  assert.equal(h.status, "fail");
+  assert.equal(h.summary, summary);
+  assert.equal(r.results.some((x) => ["deploy", "apex"].includes(x.id)), false);
+  assert.ok(r.failures.some((f) => f.id === "org:health"));
+  assert.equal(refused.released, 1);
+});
+
+test("VK-6 stackLockOf returns the lock path of the stack whose health step runs; null when none runs; a health step has 120 s", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { realpathSync } = await import("node:fs");
+  const { defineGate, step: cfgStep } = await import("../config.mjs");
+  const { planFor, stackLockOf } = await import("../plan.mjs");
+  execFileSync("git", ["init", "-q"], { cwd: process.cwd() });
+  const config = defineGate({
+    steps: [
+      cfgStep({ id: "check", when: true, cmd: "true", reuse: false }),
+      cfgStep({ id: "deploy", when: ["src/**"], cmd: "true", reuse: false, stack: "org" }),
+    ],
+    stacks: {
+      org: { health: () => "echo up", lock: { path: ".turbo/org.lock" } },
+      other: { health: () => "echo other", lock: { path: "/abs/other.lock" } },
+    },
+  });
+  const ctx = { exists: () => true, base: "HEAD" };
+  const hit = planFor(config, ["src/a"], ctx);
+  const healthStep = hit.steps.find((s) => s.id === "org:health");
+  assert.equal(healthStep.limitS, 120);
+  assert.deepEqual(stackLockOf(config, hit.steps), {
+    path: join(realpathSync(process.cwd()), ".turbo/org.lock"),
+  });
+  const miss = planFor(config, ["docs/a"], ctx);
+  assert.equal(stackLockOf(config, miss.steps), null);
+  const plain = defineGate({
+    steps: [cfgStep({ id: "d", when: true, cmd: "true", reuse: false, stack: "o" })],
+    stacks: { o: { health: () => "echo up" } },
+  });
+  const p = planFor(plain, ["x"], ctx);
+  assert.equal(p.steps.find((s) => s.health).limitS, 120);
+  assert.equal(stackLockOf(plain, p.steps), null, "no lock declared");
+  const abs = defineGate({
+    steps: [cfgStep({ id: "d", when: true, cmd: "true", reuse: false, stack: "o" })],
+    stacks: { o: { health: () => "echo up", lock: { path: "/abs/o.lock" } } },
+  });
+  assert.deepEqual(stackLockOf(abs, planFor(abs, ["x"], ctx).steps), { path: "/abs/o.lock" });
 });

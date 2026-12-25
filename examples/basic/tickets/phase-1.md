@@ -7,4 +7,4 @@ blocks an agent that ticks a box below while the receipt of `ticket-gate verify`
 
 - [ ] `sum(a, b)` returns the sum of two numbers and throws a `TypeError` otherwise
 - [ ] `ticket-gate verify` is green and its summary is in the pull request
-- [ ] Release notes reviewed (human)
+- [ ] Release notes reviewed

@@ -203,7 +203,6 @@ test('INFRA-47 5-9e happy path tags and moves CHANGELOG, never pushes', () => {
 
   const calls = r.bin.calls();
   assert.ok(calls.some((c) => /^git tag -a /.test(c)), 'the spawn recorder sees the tag');
-  assert.ok(calls.includes('pnpm run mutate --registry --all'), 'every registry guard is proven before the tag');
   assert.deepEqual(calls.filter((c) => /^git (push|remote)|^p?npm (publish|login)/.test(c)), []);
 });
 

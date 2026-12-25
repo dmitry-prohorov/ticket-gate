@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Scrub: prove no project-specific or private material is in this repo, in its
-// working tree or in any commit that ever existed (INFRA-47 section 2.3).
+// working tree or in any commit that ever existed.
 //
 //   node scripts/scrub.mjs [--repo <dir>] [--require-denylist]
 //
@@ -20,7 +20,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 const ENV_DENYLIST = 'TICKET_GATE_DENYLIST';
 const NOREPLY = /@users\.noreply\.github\.com$/i;
-const EMAIL_OK = [/@example\.(com|org|net)$/i, /@test\.com$/i, NOREPLY];
+// GitHub's own address: the committer of a merge made with its button.
+const GITHUB_COMMITTER = /^noreply@github\.com$/i;
+// A suffix after a reserved domain (`a@example.com.dev`) is still nobody's address.
+const EMAIL_OK = [/@example\.(com|org|net)(\.[a-z][a-z0-9]*)?$/i, /@test\.com$/i, NOREPLY];
 // The trailer address agents add to commit messages; allowed in messages only.
 const MESSAGE_EMAIL_OK = /^noreply@anthropic\.com$/i;
 
@@ -243,7 +246,7 @@ function main() {
       ['author', ae],
       ['committer', ce],
     ])
-      if (!NOREPLY.test(email))
+      if (!NOREPLY.test(email) && !(who === 'committer' && GITHUB_COMMITTER.test(email)))
         add('R6', `${where}:commit-${who}`, 'commit email is not a users.noreply.github.com address');
     for (const name of [an, cn]) {
       const n = denyHit(name);

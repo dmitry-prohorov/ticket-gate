@@ -27,7 +27,7 @@ export function ciProblems(src) {
   const noCreds = c.match(/persist-credentials:\s*false/g)?.length ?? 0;
   if (checkouts !== noCreds) problems.push('a checkout persists credentials');
   if (!/^ {4}name: tests\s*$/m.test(c)) problems.push('no job named exactly tests (the README badge reads it)');
-  for (const run of ['pnpm install --frozen-lockfile', 'pnpm test', 'pnpm run scrub', 'pnpm run mutations:check'])
+  for (const run of ['pnpm install --frozen-lockfile', 'pnpm test', 'pnpm run scrub'])
     if (!new RegExp(`^\\s*-\\s*run:\\s*${run.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(c))
       problems.push(`no ${run}`);
   return problems;

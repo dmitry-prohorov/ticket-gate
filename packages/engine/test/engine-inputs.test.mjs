@@ -1,13 +1,12 @@
 // Invariants of the engine's step inputs, proved against a synthetic two-step project:
-// a path no deny-list names is an input, an engine or tooling path is an input of every step,
-// the Stop hook re-proves reused digests and writes nothing, and a skipped selected step
+// a path no deny-list names is an input, the Stop hook re-proves reused digests and writes nothing, and a skipped selected step
 // leaves the receipt unverified.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { bin, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { bin, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL, enterScratchProject } from "./scratch-project.mjs";
 import { stopHookProject } from "./stop-hook-project.mjs";
 
@@ -17,7 +16,6 @@ export default defineGate({
     step({ id: 'a', when: true, cmd: 'run a', reuse: { deny: ['docs/'] } }),
     step({ id: 'b', when: true, cmd: 'run b', reuse: { deny: ['tools/'] } }),
   ],
-  toolPrefixes: ['tools/'],
 });
 `;
 
@@ -27,7 +25,7 @@ const { isDenied, stepDigest } = await import("../digest.mjs");
 
 const state = (entries) => ({
   base: "b".repeat(40),
-  versions: { node: "v0", deno: "-" },
+  versions: { node: "v0" },
   packs: [],
   env: [],
   entries,
@@ -45,13 +43,6 @@ test("EI-1 a path no deny-list names is an input of every step", () => {
   assert.equal(isDenied("a", "docs/x.md"), true);
   assert.equal(digest("a", [["docs/x.md", "A"]]), none);
   assert.notEqual(digest("b", [["docs/x.md", "A"]]), digest("b", []));
-});
-
-test("EI-2 a tooling path change re-runs every step, even one whose deny-list names tools/", () => {
-  assert.equal(isDenied("b", "tools/gate-step.mjs"), false);
-  assert.notEqual(digest("b", [["tools/gate-step.mjs", "A"]]), digest("b", []));
-  // Control: a step that denies docs/ still ignores a docs path.
-  assert.equal(isDenied("a", "docs/x.md"), true);
 });
 
 /** Everything under .turbo, by path and content. */
@@ -98,7 +89,6 @@ const verifyProject = (files) =>
       "step({ id: 'b', when: true,",
       "step({ id: 'b', when: (ctx) => ctx.touched('src/'),",
     ).replaceAll("cmd: 'run ", 'cmd: \'node -e "" # '),
-    registry: null,
     files: { ".gitignore": ".turbo/\n", ...files },
   });
 const receiptOf = (dir) =>

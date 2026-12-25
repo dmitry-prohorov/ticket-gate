@@ -1,5 +1,5 @@
 // The stack steps of a verify run over a synthetic project: the red-preflight stop, readiness after
-// the seed, the early stop of the stack steps, the step watchdog, --timeout parsing and --precheck.
+// the seed, the early stop of the stack steps, the step watchdog, --timeout parsing.
 // The in-process cases chdir into a project whose config declares one stack; the spawned cases run
 // the bin in a throwaway git project.
 import assert from "node:assert/strict";
@@ -15,13 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { bin, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { bin, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL, enterScratchProject } from "./scratch-project.mjs";
-
-const PRECHECKS = [
-  { id: "first", cmd: "check-one", fix: "fix one" },
-  { id: "second", cmd: "check-two", fix: "fix two" },
-];
 
 // One stack `st`. `seed` is planned only when a step that needs a fresh seed runs; `deps` is
 // the command of the first step, so a spawned run can be made red before the stack steps.
@@ -55,7 +50,6 @@ export default defineGate({
   },
   stopOnRedBefore: 'seed',
   stackHint: (id) => 'echo ' + id,
-  precheck: ${JSON.stringify(PRECHECKS)},
 });
 `;
 
@@ -64,7 +58,6 @@ after(leave);
 const { planSteps } = await import("../plan.mjs");
 const { renderFailures } = await import("../failures.mjs");
 const { parseTimeouts } = await import("../cli.mjs");
-const { runPrecheck } = await import("../precheck.mjs");
 const { STEP_IDS, buildResults, runInShell } = await import("../run.mjs");
 
 const dirs = [];
@@ -226,7 +219,7 @@ test("V-1d the failures file and receipt name the stop", () => {
   );
   assert.equal(
     file.split("\n")[0],
-    "# verify:ticket failures - stopped before the stack steps: deps red",
+    "# ticket-gate verify failures - stopped before the stack steps: deps red",
   );
   const receipt = JSON.parse(
     readFileSync(join(p.dir, ".turbo", "ticket-verify.json"), "utf8"),
@@ -242,58 +235,7 @@ test("V-1d the failures file and receipt name the stop", () => {
     failures: [{ id: "check", cmd: "c", why: "w", out: "x" }],
     stoppedBy: null,
   });
-  assert.equal(plain.split("\n")[0], "# verify:ticket failures");
-});
-
-test("V-1e a red e2e does not stop mutation-registry: only a red step before seed stops the stack", () => {
-  const plan = planSteps(WEB, [], { registry: { when: true } });
-  const run = redOn(["e2e"]);
-  const r = quiet(() => buildResults(plan, run));
-  assert.ok(run.ran.includes("mutation-registry"));
-  assert.equal(r.stoppedBy, null);
-  assert.equal(byId(r.results, "mutation-registry").status, "pass");
-});
-
-test("V-2 --precheck writes no gate state and exits with the precheck result", () => {
-  const p = gateProject({ config: configSource(), registry: null });
-  p.put("web/x", "x\n");
-  p.put(".turbo/ticket-verify-failures.md", "sentinel\n");
-  const stateBefore = readdirSync(join(p.dir, ".turbo"));
-  const r = bin(p.dir, ["verify", "--precheck"]);
-  assert.match(r.out, /^precheck: \d+ ok, \d+ failed/m, r.out);
-  assert.deepEqual(readdirSync(join(p.dir, ".turbo")), stateBefore);
-  assert.equal(existsSync(join(p.dir, ".turbo", "ticket-verify.json")), false);
-});
-
-test("V-2b --precheck refuses another flag, naming it", () => {
-  const p = gateProject({ config: configSource(), registry: null });
-  const bad = bin(p.dir, ["verify", "--precheck", "--fresh"]);
-  assert.equal(bad.status, 2, bad.out);
-  assert.match(bad.out, /--fresh/);
-});
-
-test("V-3b a failed precheck exits non-zero and names the check and its fix", async () => {
-  const io = (failing) => {
-    const lines = [];
-    return {
-      lines,
-      run: (cmd) => ({ code: failing.includes(cmd) ? 1 : 0, out: "bad\n" }),
-      log: (l) => lines.push(l),
-      branch: () => "feat",
-      registry: () => new Map(),
-      baseRegistry: () => new Map(),
-    };
-  };
-  const red = io(["check-two"]);
-  assert.equal(await runPrecheck({ base: "main" }, red), 1);
-  assert.ok(red.lines.some((l) => l.startsWith("precheck first: ok")));
-  assert.ok(
-    red.lines.some(
-      (l) => l.startsWith("precheck second: FAIL") && l.includes("fix two"),
-    ),
-  );
-  const green = io([]);
-  assert.equal(await runPrecheck({ base: "main" }, green), 0);
+  assert.equal(plain.split("\n")[0], "# ticket-gate verify failures");
 });
 
 const pidAlive = (pid) => {
@@ -380,7 +322,7 @@ test("VT-T4 a malformed or unknown --timeout is an error naming it, and exits 2 
   assert.equal(good.error, null);
   assert.equal(good.limits.e2e, 5);
   // the spawned bin refuses before running anything and writes no receipt
-  const p = gateProject({ config: configSource(), registry: null });
+  const p = gateProject({ config: configSource() });
   p.put("web/x", "x\n");
   const r = bin(p.dir, ["verify", "--timeout=e2e:0"]);
   assert.equal(r.status, 2, r.out);

@@ -30,6 +30,11 @@ test("ST-2 a file deleted on the branch is not a target", () => {
   assert.deepEqual(mutationTargets([`${D}gone.ts`], exists), []);
 });
 
+test("ST-4 any JavaScript or TypeScript source counts; a test, a declaration or a data file does not", () => {
+  const files = ["a.tsx", "b.mjs", "c.d.ts", "d.json", "e.test.ts"];
+  assert.deepEqual(mutationTargets(files.map((f) => D + f), has(...files)), [`${D}a.tsx`, `${D}b.mjs`]);
+});
+
 test("ST-3 a changed test file selects the module beside it, not itself", () => {
   const exists = has("calendar.ts", "calendar.test.ts");
   assert.deepEqual(mutationTargets([`${D}calendar.test.ts`], exists), [

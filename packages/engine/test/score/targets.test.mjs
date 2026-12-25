@@ -22,6 +22,8 @@ test('MS-T testedModule maps a test file to the longest existing module beside i
     testedModule(`${D}a.b.c.test.ts`, has('a.ts', 'a.b.ts')),
     `${D}a.b.ts`,
   );
+  assert.equal(testedModule(`${D}Chip.spec.tsx`, has('Chip.tsx', 'Chip.ts')), `${D}Chip.tsx`);
+  assert.equal(testedModule('sum.test.mjs', (p) => p === 'sum.mjs'), 'sum.mjs');
   assert.equal(testedModule(`${D}orphan.test.ts`, has()), null);
   assert.equal(testedModule(`${D}calendar.ts`, has('calendar.ts')), null);
 });

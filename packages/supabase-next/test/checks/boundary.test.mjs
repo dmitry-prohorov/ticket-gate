@@ -1,22 +1,20 @@
 // SB-1..SB-3: the supabase-next checks and pack commands name no project path or command, import only
 // node: modules or files inside this package, and never import a gate.config.mjs.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { importsOf } from '#engine/checks/surface.mjs';
+import { importsOf } from '../../../../test/imports.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = join(HERE, '..', '..');
 const CHECKS = join(PKG, 'checks');
-// commands.mjs lands with the pack-command slice; every rule below covers it from then on.
-const COMMANDS = join(PKG, 'commands.mjs');
 const files = [
   ...readdirSync(CHECKS)
     .filter((f) => f.endsWith('.mjs'))
     .map((f) => join(CHECKS, f)),
-  ...(existsSync(COMMANDS) ? [COMMANDS] : []),
+  join(PKG, 'index.mjs'),
 ];
 const testFiles = [
   HERE,
@@ -52,11 +50,8 @@ function codeLinesOf(text) {
     .filter((l) => l.trim() !== '');
 }
 
-test('SB-1 no project literal in packages/supabase-next/checks or commands.mjs', () => {
+test('SB-1 no project literal in packages/supabase-next/checks or index.mjs', () => {
   for (const f of [
-    'db-schema.mjs',
-    'env-keys.mjs',
-    'kill-group.mjs',
     'stack-preflight.mjs',
     'stack.mjs',
   ])
@@ -75,7 +70,7 @@ test('SB-1 no project literal in packages/supabase-next/checks or commands.mjs',
   }
 });
 
-test('SB-2 checks/ and commands.mjs import node: or a relative path inside the package', () => {
+test('SB-2 checks/ and index.mjs import node: or a relative path inside the package', () => {
   for (const f of files) {
     for (const spec of importsOf(readFileSync(f, 'utf8'))) {
       if (spec.startsWith('node:')) continue;

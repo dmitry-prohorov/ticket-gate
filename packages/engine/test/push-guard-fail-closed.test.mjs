@@ -11,7 +11,7 @@ import {
   BIN,
   CONFIG_URL,
   gateProject,
-} from "./mutations/__tests__/gate-project.mjs";
+} from "./gate-project.mjs";
 
 const THROWS = 'throw new Error("boom");\n';
 const withGuard = (names) =>

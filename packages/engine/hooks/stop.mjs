@@ -1,41 +1,20 @@
 #!/usr/bin/env node
 // Stop / SubagentStop hook.
 //
-// Blocks exactly one failure mode, the one that cost a full dev round on
-// a past ticket: an agent ticks a Definition-of-Done checkbox in a phase file
-// while the configured verify command's steps are red, were skipped, or were never
-// run.
+// Blocks one failure mode: an agent ticks a Definition-of-Done checkbox while the verify
+// command is red, was skipped, or never ran on this tree.
 //
-// It is deliberately cheap. It runs no test suite; it only reads the receipt
-// that the verify command wrote and checks it still describes this exact
-// branch. If no DoD checkbox was newly ticked, it approves silently, so
-// ordinary work in this repo never pays for it.
+// It runs no test suite; it reads the receipt `ticket-gate verify` wrote and checks that it still
+// describes this exact branch. With no `dod` in the config, or no newly ticked box, it approves
+// silently, so ordinary work never pays for it.
 //
-// "Newly ticked" is measured against the merge-base with main, so a tick that
-// was committed is still a tick. A line is new only if the same text was not
-// already ticked at the base, so moving a ticked bullet does not count.
-// A committed tick is settled when the tree of the commit that last changed it
-// (treeHashAt) is in .turbo/ticket-verify-history.jsonl; settled ticks skip the
-// checks below except `(human)`, which every newly ticked line still gets.
+// "Newly ticked" is measured against the merge-base with the base branch, so a committed tick is
+// still a tick. A line is new only if the same text was not already ticked at the base, so moving a
+// ticked bullet does not count. A committed tick is settled when the tree of the commit that last
+// changed it (treeHashAt) is in .turbo/ticket-verify-history.jsonl: that run already verified it.
 //
-// When a ticket's DoD is being ticked it also checks the follow-up files:
-// every FU that the ticket's contract section 8.0 marks `closes` must have
-// `status: done` in its follow-up file, and every `PARTIAL` one
-// must stay open and carry a `PARTIAL:` note naming the ticket. Without this
-// the register only stays accurate when a prompt lists the FUs by hand.
-//
-// A receipt with `oversize: true` (the diff outside tests, docs and generated
-// files is over 1500 lines) blocks like a failing step, unless section 1 of
-// each ticked ticket's contract has an `oversize-accepted: <reason>` line,
-// which the tech-lead adds up front. A reason starting `move-only` additionally
-// needs `moveProof.unmatched === 0` in the receipt (the configured move check).
-//
-// A `reused` result (a pass recorded earlier on an identical input
-// digest) counts as verified, but only if its digest still matches today's
-// inputs. Each one is recomputed with stepDigest against the receipt's `base`;
-// a missing digest or base, or a mismatch (an env file or a tool version moved
-// since the run), blocks. Nothing is written. A receipt with no `reused` result
-// is judged exactly as before.
+// A `reused` result (a pass recorded earlier on an identical input digest) counts only if its
+// digest still matches today's inputs, recomputed against the receipt's `base`.
 
 import { readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
@@ -43,7 +22,6 @@ import { join } from 'node:path';
 
 import { commandsOf } from '../config.mjs';
 import { ROOT } from '../root.mjs';
-import { fileIdOf, parseFile, toRow } from '../fu.mjs';
 import {
   baseRef,
   lineCommit,
@@ -59,6 +37,15 @@ const approve = () => process.exit(0);
 const block = (reason) => {
   process.stdout.write(JSON.stringify({ decision: 'block', reason }));
   process.exit(0);
+};
+
+// No base: measure from HEAD, so a tick in the working tree still counts; verify says what is wrong.
+const baseOrHead = (name) => {
+  try {
+    return baseRef(name);
+  } catch {
+    return 'HEAD';
+  }
 };
 
 let input = {};
@@ -78,17 +65,16 @@ const sh = (cmd) =>
     stdio: ['ignore', 'pipe', 'ignore'],
   });
 
-// The config is loaded dynamically, inside a try, so a missing, throwing or invalid
-// gate.config.mjs (or an import of it that throws) can never crash the hook to exit 1, which
-// Claude Code reads as "proceed". Without a usable config the hook cannot know which files are
-// the DoD, so it falls back to a conservative scan: any newly added `- [x]` line in a markdown
-// file (diff against the base, or an untracked file) blocks with exit 2; none approves.
+// The config is loaded inside a try, so a missing, throwing or invalid gate.config.mjs can never
+// crash the hook to exit 1, which Claude Code reads as "proceed". Without a usable config the hook
+// cannot know which files are the DoD, so it falls back to a conservative scan: any newly added
+// `- [x]` line in a markdown file (diff against the base, or an untracked file) exits 2.
 const TICK_ADDED = /^\+\s*- \[x\]/i;
 const TICK_ANY = /^\s*- \[x\]/im;
 function failClosed(err) {
   let ticked = [];
   try {
-    const diff = sh(`git diff ${baseRef()} -- '*.md'`)
+    const diff = sh(`git diff ${baseOrHead()} -- '*.md'`)
       .split('\n')
       .filter((l) => TICK_ADDED.test(l));
     const fresh = sh("git ls-files --others --exclude-standard -- '*.md'")
@@ -123,46 +109,27 @@ try {
 } catch (err) {
   failClosed(err);
 }
-const {
-  AFFECTED_NIGHTLY,
-  NIGHTLY_MAX_AGE_MS,
-  VERIFIED_STATUSES,
-  inputState,
-  specDigest,
-  stepDigest,
-} = step;
-const { dod } = GATE;
+if (!GATE.dod) approve();
+const { VERIFIED_STATUSES, stepDigest } = step;
 const CMD = commandsOf(GATE); // the commands a message tells the agent to run (gate.config.mjs `commands`)
-const FU = GATE.followUps; // { dir, pointer? }; absent: the project keeps no register
-const FU_DIR = FU ? join(ROOT, FU.dir) : null;
 // "outside <dirs>": the paths `.ticket-gate/tree.json` leaves out of the tree hash.
 const OUTSIDE = treeExclude().length
   ? ` outside ${treeExclude().join(', ')}`
   : '';
-const escapeRegExp = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const HUMAN = new RegExp(escapeRegExp(dod.human), 'i');
-const dodContract = (id) => join(ROOT, dod.contract.replace('{id}', id));
-const dodGlobs = dod.files.map((g) => `':(glob)${g}'`).join(' ');
+const dodGlobs = GATE.dod.files.map((g) => `':(glob)${g}'`).join(' ');
 
-// Each ticked line, with the ticket id of the `## <ID> <title>` heading above it.
-const tickedLines = (text) => {
-  const out = [];
-  let id = null;
-  const rows = text.split('\n');
-  for (let i = 0; i < rows.length; i++) {
-    const l = rows[i].trim();
-    const heading = /^## (\S+)/.exec(l);
-    if (heading) id = heading[1];
-    else if (/^- \[x\]/i.test(l))
-      out.push({ id, line: i + 1, text: l.replace(/^- \[x\]\s*/i, '') });
-  }
-  return out;
-};
+const tickedLines = (text) =>
+  text.split('\n').flatMap((raw, i) => {
+    const l = raw.trim();
+    return /^- \[x\]/i.test(l)
+      ? [{ line: i + 1, text: l.replace(/^- \[x\]\s*/i, '') }]
+      : [];
+  });
 
-const ticks = []; // { file, line, id, text }; id is null under no `## <ID>` heading
+const ticks = []; // { file, line, text }
 let base = 'HEAD';
 try {
-  base = baseRef(GATE.base);
+  base = baseOrHead(GATE.base);
   const files = sh(`git ls-files -- ${dodGlobs}`).split('\n').filter(Boolean);
   const untracked = sh(
     `git ls-files --others --exclude-standard -- ${dodGlobs}`,
@@ -170,7 +137,7 @@ try {
     .split('\n')
     .filter(Boolean);
   const dodFiles = [...files, ...untracked];
-  // A glob that matches no file would read no DoD at all: a silent open (3-10).
+  // A glob that matches no file would read no DoD at all: a silent open.
   if (dodFiles.length === 0) failClosed(new Error('dod.files matches no file'));
   for (const f of dodFiles) {
     let now = '';
@@ -186,10 +153,8 @@ try {
       /* file is new on this branch: every tick in it is new */
     }
     const wasTicked = new Set(tickedLines(before).map((t) => t.text));
-    for (const { id, line, text } of tickedLines(now)) {
-      if (wasTicked.has(text)) continue;
-      ticks.push({ file: f, line, id, text });
-    }
+    for (const { line, text } of tickedLines(now))
+      if (!wasTicked.has(text)) ticks.push({ file: f, line, text });
   }
 } catch {
   approve(); // not a git repo, or git unavailable: never block on infrastructure
@@ -197,26 +162,8 @@ try {
 
 if (ticks.length === 0) approve();
 
-const tickedHeader = (list) =>
-  `${list.length} DoD checkbox(es) were ticked on this branch:\n` +
-  list.map((t) => `  ${t.file}: ${t.text}`).join('\n');
-
-// A bullet marked `(human)` (device runs, Maestro flows, staging, tags) is never an agent's to tick,
-// settled or not.
-// prettier-ignore
-const humanOnly = ticks.filter((t) => HUMAN.test(t.text));
-if (humanOnly.length) {
-  block(
-    `${tickedHeader(ticks)}\n\n` +
-      'These bullets are human steps and may not be ticked by an agent:\n' +
-      humanOnly.map((t) => `  ${t.file}: ${t.text}`).join('\n') +
-      '\n\nUntick them and list them under "Human steps" in the PR body.',
-  );
-}
-
-// `- **FU<n>** closes: ...` in a contract's section 8.0; the FU itself is one file in the follow-ups folder.
-// A tick committed on a tree that an earlier green verify run hashed is settled: that run
-// already verified it. Every error here leaves the tick unsettled (never approve on a failure).
+// A tick committed on a tree that an earlier green verify run hashed is settled. Every error here
+// leaves the tick unsettled (never approve on a failure).
 function settle(ticks, base) {
   const hashes = new Set(readHistory().map((e) => e.treeHash));
   if (hashes.size === 0 || base === 'HEAD') return ticks;
@@ -225,7 +172,6 @@ function settle(ticks, base) {
     const commit = lineCommit(t.file, t.line);
     if (commit === null) return true;
     if (!hashAt.has(commit)) hashAt.set(commit, treeHashAt(commit, base));
-    // prettier-ignore
     return !hashes.has(hashAt.get(commit));
   });
 }
@@ -235,81 +181,10 @@ try {
 } catch {
   unsettled = ticks;
 }
-// prettier-ignore
 if (unsettled.length === 0) approve();
-const ticked = tickedHeader(unsettled);
-// prettier-ignore
-const tickedTickets = new Set(unsettled.filter((t) => t.id).map((t) => t.id));
-// prettier-ignore
-const headlessTick = unsettled.some((t) => !t.id);
-
-const FU_ID = 'FU\\d+[a-z]?(?: \\([^)]+\\))?';
-const CONTRACT_FU = new RegExp(`^- \\*\\*(${FU_ID})\\*\\* (closes|PARTIAL)\\b`);
-
-// The FU's file in the follow-ups folder, or null when it does not exist.
-function followUpText(fu) {
-  try {
-    return readFileSync(join(FU_DIR, `${fileIdOf(fu)}.md`), 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-const followUpProblems = [];
-for (const id of FU ? tickedTickets : []) {
-  let contract;
-  try {
-    contract = readFileSync(dodContract(id), 'utf8');
-  } catch {
-    continue; // a ticket that skipped phase A has no contract to check
-  }
-  let in80 = false;
-  for (const raw of contract.split('\n')) {
-    if (/^#{1,4} /.test(raw)) in80 = /^#{3,4} 8\.0\b/.test(raw);
-    const m = in80 && CONTRACT_FU.exec(raw.trim());
-    if (!m) continue;
-    const [, fu, verdict] = m;
-    const where = `${dod.contract.replace('{id}', id)} section 8.0 says ${fu} ${verdict}`;
-    const file = `${FU.dir}/${fileIdOf(fu)}.md`;
-    const text = followUpText(fu);
-    if (text === null) {
-      followUpProblems.push(`${where}, but ${file} does not exist.`);
-      continue;
-    }
-    let status;
-    try {
-      status = parseFile(text).data.status;
-    } catch (e) {
-      followUpProblems.push(
-        `${where}, but its file does not parse: ${e.message}.`,
-      );
-      continue;
-    }
-    if (verdict === 'closes') {
-      if (status !== 'done')
-        followUpProblems.push(`${where}, but its file says status: ${status}.`);
-    } else if (status !== 'open') {
-      followUpProblems.push(
-        `${where}, but its file says status: ${status} (PARTIAL items stay open).`,
-      );
-    } else if (!new RegExp(`PARTIAL: ${id}\\b`).test(toRow(text))) {
-      followUpProblems.push(
-        `${where}, but its file has no "PARTIAL: ${id} ..." note.`,
-      );
-    }
-  }
-}
-
-if (followUpProblems.length) {
-  block(
-    `${ticked}\n\n` +
-      'The follow-up files do not match what the contract says this ticket closes:\n' +
-      followUpProblems.map((p) => `  ${p}`).join('\n') +
-      `\n\nUpdate ${FU.dir}/: run \`${CMD.fu} close <FU> --by <ID> --sha <sha>\` for each \`closes\` FU, and add a ` +
-      "`PARTIAL: <ID> ...` note to each `PARTIAL` one's body. If a fix was not made, mark it " +
-      '`declined` in section 8.0 with the reason instead.',
-  );
-}
+const ticked =
+  `${unsettled.length} DoD checkbox(es) were ticked on this branch:\n` +
+  unsettled.map((t) => `  ${t.file}: ${t.text}`).join('\n');
 
 let receipt;
 try {
@@ -317,21 +192,32 @@ try {
 } catch {
   block(
     `${ticked}\n\n` +
-      'No verification receipt exists. The verify command must pass before a ticket is ' +
-      'declared done.\n\n' +
-      `Run \`${CMD.verify}\`, paste its output into the PR body, and only then leave the ` +
-      'checkboxes ticked. If a box depends on a human-only step, untick it and list it under ' +
-      '"Human steps" instead.',
+      `No verification receipt exists. Run \`${CMD.verify}\` and keep the box(es) ticked only if it is green; ` +
+      'otherwise untick them.',
   );
 }
 
-if (receipt.treeHash !== treeHash()) {
+if (receipt.moved?.length) {
+  block(
+    `${ticked}\n\n` +
+      `The last \`${CMD.verify}\` run verified no single tree: ${receipt.moved.slice(0, 5).join(', ')} changed while it ran. ` +
+      `Re-run \`${CMD.verify}\`.`,
+  );
+}
+
+let hashNow = null;
+try {
+  hashNow = treeHash(base);
+} catch {
+  /* unreadable tree: null matches no receipt */
+}
+if (receipt.treeHash !== hashNow) {
   block(
     `${ticked}\n\n` +
       `The verification receipt is stale: it was written at ${receipt.ranAt}, and the branch ` +
-      `has changed since: a changed, added, deleted or re-moded file${OUTSIDE}. ` +
+      `has changed since: a changed, added, deleted or re-moded file${OUTSIDE}, or a newer base merged in. ` +
       'Committing or staging alone does not do this. Whatever changed last was never verified.\n\n' +
-      `Re-run \`${CMD.verify}\` and update the summary lines in the PR body.`,
+      `Re-run \`${CMD.verify}\`.`,
   );
 }
 
@@ -345,9 +231,8 @@ if (!receipt.ok || notVerified.length) {
       notVerified
         .map((r) => `  [${r.status.toUpperCase()}] ${r.cmd}: ${r.summary}`)
         .join('\n') +
-      '\n\nA skipped step is not a passed step. Run it (install the stack or tool it needs) ' +
-      'before declaring the ticket done. A turbo task cancelled by an upstream failure is not ' +
-      'a pass: check every task, not just the first summary line.',
+      '\n\nA skipped step is not a passed step: run it (install the stack or tool it needs), ' +
+      'or untick the box(es).',
   );
 }
 
@@ -368,126 +253,6 @@ for (const r of (receipt.results ?? []).filter((x) => x.status === 'reused')) {
     block(
       `${ticked}\n\n` +
         `reused step ${r.id} no longer matches its inputs (an env file or a tool version changed): re-run \`${CMD.verify}\``,
-    );
-  }
-}
-
-// Any step's result may come from a partial (affected) run, whatever the step's id: a nightly-backed
-// step records a mode, selected specs and a knownRed list. A result with no mode is a full run,
-// judged as above.
-for (const r of (receipt.results ?? []).filter((x) => typeof x.id === 'string')) {
-  const mode = r.mode ?? 'full';
-  if (mode !== 'full' && mode !== 'affected') {
-    block(`${ticked}\n\nunknown ${r.id} mode ${mode}: re-run \`${CMD.verify}\``);
-  }
-  const inside = (r.knownRed ?? []).filter((f) =>
-    (r.selected ?? []).includes(f),
-  );
-  if (inside.length) {
-    block(
-      `${ticked}\n\n` +
-        inside
-          .map(
-            (f) =>
-              `knownRed spec ${f} is inside this branch's selection: it must run and pass`,
-          )
-          .join('\n'),
-    );
-  }
-  if (mode === 'affected') {
-    if (
-      !AFFECTED_NIGHTLY.includes(r.nightly?.status) ||
-      !(
-        Date.parse(r.nightly?.checkedAt) - Date.parse(r.nightly?.ranAt) <=
-        NIGHTLY_MAX_AGE_MS
-      )
-    ) {
-      block(
-        `${ticked}\n\n${r.id} ran in affected mode without a fresh green or amber nightly: re-run \`${CMD.verify}\` (it falls back to full)`,
-      );
-    }
-    const specs = r.specs ?? [];
-    const uncovered = (r.selected ?? []).filter(
-      (f) =>
-        !specs.some(
-          (s) => s.file === f && ['pass', 'reused'].includes(s.status),
-        ),
-    );
-    if (uncovered.length) {
-      block(
-        `${ticked}\n\n` +
-          uncovered
-            .map((f) => `affected ${r.id} did not pass selected spec ${f}`)
-            .join('\n') +
-          `\n\nRe-run \`${CMD.verify}\`.`,
-      );
-    }
-    let state = null;
-    try {
-      state = inputState({ base: receipt.base });
-    } catch {
-      /* git failure: every reused spec then fails to match */
-    }
-    for (const s of specs.filter((x) => x.status === 'reused')) {
-      let match = false;
-      try {
-        match =
-          state !== null &&
-          typeof s.digest === 'string' &&
-          Array.isArray(s.inputs) &&
-          specDigest(s.file, s.inputs, { state }) === s.digest;
-      } catch {
-        /* a throw counts as no match */
-      }
-      if (!match) {
-        block(
-          `${ticked}\n\nreused ${r.id} spec ${s.file} no longer matches its inputs: re-run \`${CMD.verify}\``,
-        );
-      }
-    }
-  }
-}
-
-// The diff is too big to have been reviewed as one ticket (the review map).
-const OVERSIZE_ACCEPTED = dod.oversize;
-const MOVE_ONLY = /^move-only/;
-const reasonsOf = (id) => {
-  if (!id) return [];
-  try {
-    const lines = readFileSync(dodContract(id), 'utf8').split('\n');
-    const start = lines.findIndex((l) => /^## 1\.\s/.test(l));
-    if (start < 0) return [];
-    const end = lines.findIndex((l, i) => i > start && /^## /.test(l));
-    return lines
-      .slice(start, end < 0 ? undefined : end)
-      .map((l) => l.trim())
-      .filter((l) => OVERSIZE_ACCEPTED.test(l))
-      .map((l) => l.replace(/^(?:- )?oversize-accepted:\s*/, ''));
-  } catch {
-    return [];
-  }
-};
-// A `move-only` waiver also needs the receipt's move proof at 0.
-const accepted = (id) => {
-  const reasons = reasonsOf(id);
-  if (reasons.length === 0) return false;
-  if (reasons.some((r) => MOVE_ONLY.test(r)))
-    return receipt.moveProof?.unmatched === 0;
-  return true;
-};
-if (receipt.oversize === true) {
-  const unaccepted = [...tickedTickets].filter((id) => !accepted(id));
-  if (unaccepted.length || headlessTick) {
-    block(
-      `${ticked}\n\n` +
-        `The diff is ${receipt.size?.lines ?? 'over 1500'} changed lines outside tests, docs and generated files, over the 1500 cap. ` +
-        `Ticket(s) without a waiver: ${[...unaccepted, ...(headlessTick ? ['(a ticked line with no ticket heading)'] : [])].join(', ')}.\n\n` +
-        `Split the ticket (${GATE.reviewMap.splitHint}). If a split is impossible, the ` +
-        'tech-lead (not a dev) adds the line `oversize-accepted: <reason>` to section 1 of ' +
-        `${dod.contract.replace('{id}', '<ID>')}, then re-run \`${CMD.verify}\`.` +
-        ([...unaccepted].some((id) => reasonsOf(id).length)
-          ? `\n\nA move-only waiver needs moveProof.unmatched === 0 (receipt has ${receipt.moveProof?.unmatched ?? 'none'}): run ${CMD.moveCheck}`
-          : ''),
     );
   }
 }

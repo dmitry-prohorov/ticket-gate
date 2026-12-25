@@ -1,13 +1,10 @@
-// One lock for the single local Supabase stack .
+// One lock per shared local stack (a database, a dev server), so two verify runs never
+// reset and seed it at once.
 //
-// The stack (db, edge runtime, :3000) holds one database that e2e resets and
-// seeds. Two runs at once corrupt each other, so every run that resets it takes
-// this lock: verify:ticket, mutate:check, profile:web and the nightly e2e.
-//
-// The lock is a directory `<main checkout>/.turbo/stack.lock` made by one
-// atomic mkdir, with `owner.json` inside. A holder that dies leaves a lock
-// naming a dead pid; the next taker removes it (takeover) and records
-// `lastReleasedAt`, so nobody needs a signal handler (contract L-R1).
+// The lock is a directory (default `<main checkout>/.turbo/stack.lock`) made by one atomic mkdir,
+// with `owner.json` inside. A holder that dies leaves a lock naming a dead pid; the next taker
+// removes it, so nobody needs a signal handler. A process started by the holder passes through:
+// it inherits TICKET_GATE_STACK_LOCK_OWNER.
 // Node built-ins only; no build step.
 
 import { execFileSync } from 'node:child_process';
@@ -22,19 +19,13 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DEFAULT_COMMANDS } from './config.mjs';
-import { bothNames, envName } from './env-name.mjs';
 import { ROOT } from './root.mjs';
 
-export const OWNERS = [
-  'verify:ticket',
-  'mutate:check',
-  'profile:web',
-  'nightly',
-];
 export const STALE_EMPTY_MS = 10_000;
 export const WAIT_S = 2700,
   POLL_S = 5,
   PRINT_S = 60;
+const OWNER_ENV = 'TICKET_GATE_STACK_LOCK_OWNER';
 
 /** The main checkout, also from inside a linked worktree. */
 export function mainCheckout(cwd = ROOT) {
@@ -47,7 +38,7 @@ export function mainCheckout(cwd = ROOT) {
 
 export function lockPath(cwd = ROOT, { env = process.env } = {}) {
   return (
-    envName(env, 'STACK_LOCK_PATH') ?? join(mainCheckout(cwd), '.turbo', 'stack.lock')
+    env.TICKET_GATE_STACK_LOCK_PATH ?? join(mainCheckout(cwd), '.turbo', 'stack.lock')
   );
 }
 
@@ -68,14 +59,13 @@ const readJson = (file) => {
   }
 };
 
-export function readLock(path, { now = Date.now } = {}) {
+export function readLock(path) {
   let st;
   try {
     st = statSync(path);
   } catch {
     return null;
   }
-  void now;
   const o = readJson(join(path, 'owner.json'));
   if (o && typeof o.id === 'string' && Number.isInteger(o.pid)) return o;
   return {
@@ -87,24 +77,12 @@ export function readLock(path, { now = Date.now } = {}) {
   };
 }
 
-export function readReleased(path) {
-  return readJson(`${path}.released.json`);
-}
-
-function writeReleased(path, { owner, pid, stale, now = Date.now }) {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(
-    `${path}.released.json`,
-    `${JSON.stringify({ v: 1, lastReleasedAt: new Date(now()).toISOString(), owner, pid, stale })}\n`,
-  );
-}
-
 const emptyAndOld = (holder, now) =>
   holder.owner === 'unknown' &&
   now() - Date.parse(holder.startedAt) > STALE_EMPTY_MS;
 
 export function reapStale(path, { now = Date.now, alive = isAlive } = {}) {
-  const holder = readLock(path, { now });
+  const holder = readLock(path);
   // An empty lock dir has no pid to test: it is stale only once it is old.
   if (holder?.owner === 'unknown')
     return emptyAndOld(holder, now) && reap(path, holder, now);
@@ -132,18 +110,12 @@ function reap(path, holder, now) {
     return false;
   }
   try {
-    const onDisk = readLock(path, { now });
+    const onDisk = readLock(path);
     if (onDisk === null || onDisk.id !== holder.id) return false;
     if (onDisk.id === '' && !emptyAndOld(onDisk, now)) return false;
     const gone = `${path}.stale-${process.pid}-${now()}`;
     renameSync(path, gone);
     rmSync(gone, { recursive: true, force: true });
-    writeReleased(path, {
-      owner: holder.owner,
-      pid: holder.pid,
-      stale: true,
-      now,
-    });
     return true;
   } catch {
     return false; // lost a race on the rename
@@ -163,23 +135,15 @@ export function tryTake(
     env = process.env,
   },
 ) {
-  if (!OWNERS.includes(owner))
-    throw new Error(`unknown stack lock owner: ${owner}`);
   reapStale(path, { now, alive });
-  const current = readLock(path, { now });
-  if (
-    current !== null &&
-    current.id !== '' &&
-    envName(env, 'STACK_LOCK_OWNER') === current.id &&
-    alive(current.pid)
-  )
+  const current = readLock(path);
+  if (current !== null && current.id !== '' && env[OWNER_ENV] === current.id && alive(current.pid))
     return { ok: true, holder: { ...current, nested: true }, nested: true };
   mkdirSync(dirname(path), { recursive: true });
   try {
     mkdirSync(path);
   } catch (e) {
-    if (e.code === 'EEXIST')
-      return { ok: false, holder: readLock(path, { now }) };
+    if (e.code === 'EEXIST') return { ok: false, holder: readLock(path) };
     throw e;
   }
   const startedAtMs = now();
@@ -195,64 +159,24 @@ export function tryTake(
   return { ok: true, holder };
 }
 
-export function release(path, holder, { now = Date.now } = {}) {
+export function release(path, holder) {
   if (holder.nested === true) return false;
-  const onDisk = readLock(path, { now });
-  if (onDisk?.id !== holder.id) return false;
+  if (readLock(path)?.id !== holder.id) return false;
   rmSync(path, { recursive: true, force: true });
-  // prettier-ignore
-  writeReleased(path, { owner: holder.owner, pid: holder.pid, stale: false, now });
   return true;
-}
-
-/** The live holder that is not the caller's own tree, else null. */
-export function heldByOther(
-  path,
-  { env = process.env, alive = isAlive, now = Date.now } = {},
-) {
-  const holder = readLock(path, { now });
-  if (holder === null) return null;
-  if (holder.owner === 'unknown')
-    return emptyAndOld(holder, now) ? null : holder;
-  if (envName(env, 'STACK_LOCK_OWNER') === holder.id) return null;
-  return alive(holder.pid) ? holder : null;
 }
 
 export function holderLine(holder) {
   return `${holder.owner} running since ${holder.startedAt} (pid ${holder.pid}, ${holder.cwd})`;
 }
 
-export function refuseIfHeld(path = lockPath(), opts) {
-  const h = heldByOther(path, opts);
-  if (h !== null)
-    throw new Error(
-      `stack lock held: ${holderLine(h)}. Wait for it, or stop it; TICKET_GATE_STACK_LOCK_OWNER lets the holder's own runs pass.`,
-    );
-}
-
-/** Take the lock or exit 1 naming the holder; release on exit. */
-export function takeOrExit(
-  owner,
-  { path = lockPath(), exit = process.exit, log = console.error } = {},
-) {
-  const got = tryTake(path, { owner });
-  if (!got.ok) {
-    log(`${owner}: stack lock held: ${holderLine(got.holder)}`);
-    exit(1);
-    return got.holder;
-  }
-  Object.assign(process.env, bothNames('STACK_LOCK_OWNER', got.holder.id));
-  process.on('exit', () => release(path, got.holder));
-  return got.holder;
-}
-
-/** Blocks the calling thread; no signal handler, so Ctrl-C kills a waiting gate at once (L-R1). */
+/** Blocks the calling thread; no signal handler, so Ctrl-C kills a waiting gate at once. */
 export function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 const envS = (env, name, dflt) => {
-  const n = Number.parseInt(envName(env, name) ?? '', 10);
+  const n = Number.parseInt(env[`TICKET_GATE_${name}`] ?? '', 10);
   return Number.isInteger(n) && n >= 0 ? n : dflt;
 };
 
@@ -268,46 +192,36 @@ export function gateLock({
   sleep = sleepSync,
   log = console.log,
   alive = isAlive,
+  owner = 'verify',
   commands: given,
 } = {}) {
   const commands = { ...DEFAULT_COMMANDS, ...given };
   let held = null;
-  const waiter = join(`${path}.waiters`, `${process.pid}.json`);
-  const dropWaiter = () => rmSync(waiter, { force: true });
   return {
     acquire() {
       const waitS = envS(env, 'STACK_LOCK_WAIT_S', WAIT_S);
       const pollS = envS(env, 'STACK_LOCK_POLL_S', POLL_S);
       const printS = envS(env, 'STACK_LOCK_PRINT_S', PRINT_S);
-      const take = () =>
-        tryTake(path, { owner: 'verify:ticket', now, alive, env });
+      const take = () => tryTake(path, { owner, now, alive, env });
       const taken = (got) => {
-        dropWaiter();
         held = got.holder;
-        Object.assign(env, bothNames('STACK_LOCK_OWNER', got.holder.id));
+        env[OWNER_ENV] = got.holder.id;
         return { ok: true };
       };
       let got = take();
       if (got.ok) return taken(got);
       const started = now();
       let lastPrint = -Infinity;
-      mkdirSync(dirname(waiter), { recursive: true });
-      writeFileSync(
-        waiter,
-        `${JSON.stringify({ v: 1, owner: 'verify:ticket', pid: process.pid, cwd: process.cwd(), since: new Date(started).toISOString() })}\n`,
-      );
-      const fail = (holder) => {
-        dropWaiter();
-        const min = Math.round((now() - started) / 60000);
-        const who = holder ? holderLine(holder) : 'unknown holder';
-        return {
-          ok: false,
-          summary: `stack lock: ${who}; waited ${min} min. Wait for it to finish${commands.nightlyStatus ? ` (${commands.nightlyStatus} shows the nightly)` : ''}, then rerun ${commands.verify}.`,
-        };
-      };
       for (;;) {
         const { holder } = got;
-        if (now() - started >= waitS * 1000) return fail(holder);
+        if (now() - started >= waitS * 1000) {
+          const min = Math.round((now() - started) / 60000);
+          const who = holder ? holderLine(holder) : 'unknown holder';
+          return {
+            ok: false,
+            summary: `stack lock: ${who}; waited ${min} min. Wait for it to finish, then rerun ${commands.verify}.`,
+          };
+        }
         if (now() - lastPrint >= printS * 1000) {
           lastPrint = now();
           const min = Math.floor((now() - started) / 60000);
@@ -321,8 +235,7 @@ export function gateLock({
       }
     },
     release() {
-      dropWaiter();
-      if (held) release(path, held, { now });
+      if (held) release(path, held);
       held = null;
     },
   };

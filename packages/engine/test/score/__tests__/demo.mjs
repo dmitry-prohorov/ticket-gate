@@ -2,10 +2,7 @@
 // engine functions with the demo config applied, plus the names re-exported as they are.
 import { defineGate } from '../../../config.mjs';
 import { stryker } from '../../../score/adapters/stryker.mjs';
-import {
-  ensureBaseInstall as engineEnsure,
-  installWith,
-} from '../../../score/base.mjs';
+export { ensureBaseInstall } from '../../../score/base.mjs';
 import { judge as engineJudge } from '../../../score/judge.mjs';
 import { mutationTargets as engineTargets } from '../../../score/targets.mjs';
 import {
@@ -22,25 +19,15 @@ export {
   summaryLine,
   warnings,
 } from '../../../score/judge.mjs';
-export { disablesWithoutReason } from '../../../score/adapters/stryker.mjs';
 export { testedModule } from '../../../score/targets.mjs';
 
-/** Written only after a successful install, so an interrupted install is redone. */
-export const INSTALL_MARKER = '.install-done';
+export const INSTALL_MARKER = '.ticket-gate-install-done';
 
 export const DEMO_SCORE = {
   scope: /^packages\/core\/src\/domain\//,
   excluded: /(\.test\.ts|\.fixture\.ts|\/index\.ts|\/constants\.ts)$/,
   packageDir: 'packages/core',
-  noTargets: 'no core logic file changed',
-  handoff: 'give that file to the test writer',
-  baseInstall: {
-    cmd: 'true',
-    args: [],
-    label: 'install',
-    hint: 'npm ci',
-    marker: INSTALL_MARKER,
-  },
+  baseInstall: 'true',
   adapter: stryker({
     branchCmd: ['npx', 'stryker', 'run'],
     packageDir: 'packages/core',
@@ -59,8 +46,3 @@ export const reportFiles = (report) =>
   engineReportFiles(report, cfg.packageDir);
 export const renderSurvivors = (args) =>
   engineRender({ ...args, packageDir: cfg.packageDir });
-export const ensureBaseInstall = (
-  dir,
-  sha,
-  install = installWith(cfg.baseInstall),
-) => engineEnsure(dir, sha, install, cfg);

@@ -24,7 +24,7 @@ const NETWORK = new Set(['http', 'https', 'http2', 'net', 'tls', 'dgram']);
 // call with another argument, is reported.
 const ALLOWED_DYNAMIC = [
   { file: 'config.mjs', arg: 'pathToFileURL(file).href' },
-  { file: 'project.mjs', arg: 'pathToFileURL(join(root,gate.config.mjs)).href' },
+  { file: 'project.mjs', arg: 'pathToFileURL(join(CONFIG_DIR,gate.config.mjs)).href' },
 ];
 
 const REGEX_PRECEDERS = new Set([

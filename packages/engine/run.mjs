@@ -12,7 +12,7 @@ import { pick } from './config.mjs';
 import { stopsOf } from './plan.mjs';
 import { receiptOk } from './receipt.mjs';
 import { oneLine } from './summary.mjs';
-import { ROOT } from './root.mjs';
+import { ROOT, commandEnv } from './root.mjs';
 
 export const STEP_IDS = GATE.steps.map((s) => s.id);
 
@@ -30,7 +30,18 @@ const STACK_STEPS = GATE.steps.filter((s) => s.stack).map((s) => s.id);
 const preStack = (id) =>
   stopsOf(GATE).some((s) => STEP_IDS.indexOf(id) < STEP_IDS.indexOf(s));
 
+// The steps that take the gate lock (the first one that runs): the preflight, or a stack's health step.
+const takesLock = (step) => step.id === 'preflight' || step.health;
+
 const digestOn = (step) => (step.digest ? { digest: step.digest } : {});
+
+const stoppedResult = (step, by) => ({
+  id: step.id,
+  cmd: step.cmd,
+  status: 'stopped',
+  summary: `not run (stopped: ${by} red)`,
+  ...digestOn(step),
+});
 
 /**
  * Turns a plan into receipt results. `runStep(step, { limitS })` executes one
@@ -54,6 +65,8 @@ export function buildResults(
   // The id of the first red step before `seed`; once set, no stack
   // step (and no preflight) that has not started is run.
   let stoppedBy = null;
+  // The gate lock is taken once, at the first preflight or stack health step that runs.
+  let locked = false;
   try {
     for (const step of plan.steps) {
       if (step.mode === 'human') {
@@ -91,61 +104,32 @@ export function buildResults(
       }
       if (
         stoppedBy !== null &&
-        (STACK_STEPS.includes(step.id) ||
-          step.id === 'preflight' ||
-          step.health)
+        (STACK_STEPS.includes(step.id) || takesLock(step))
       ) {
         console.log(`\n=== STOPPED (${stoppedBy} red): ${step.cmd}\n`);
-        results.push({
-          id: step.id,
-          cmd: step.cmd,
-          status: 'stopped',
-          summary: `not run (stopped: ${stoppedBy} red)`,
-          ...digestOn(step),
-        });
+        results.push(stoppedResult(step, stoppedBy));
         continue;
       }
       console.log(`\n=== ${step.cmd}   (${step.why})\n`);
       const started = Date.now();
-      if (step.id === 'preflight') {
+      if (takesLock(step) && !locked) {
+        locked = true;
         const got = lock ? lock.acquire() : { ok: true };
         if (!got.ok) {
           results.push({
-            id: 'preflight',
+            id: step.id,
             cmd: step.cmd,
             status: 'fail',
             summary: got.summary,
             ms: Date.now() - started,
           });
           failures.push({
-            id: 'preflight',
+            id: step.id,
             cmd: step.cmd,
             why: step.why,
             out: `${got.summary}\n`,
           });
           break;
-        }
-      }
-      if (typeof step.prepare === 'function') {
-        try {
-          step.prepare();
-        } catch (e) {
-          const summary = `e2e list: ${e.message}`;
-          results.push({
-            id: step.id,
-            cmd: step.cmd,
-            status: 'fail',
-            summary,
-            ms: Date.now() - started,
-            ...digestOn(step),
-          });
-          failures.push({
-            id: step.id,
-            cmd: step.cmd,
-            why: step.why,
-            out: `${summary}\n`,
-          });
-          continue;
         }
       }
       const limitS = limits[step.id] ?? step.limitS;
@@ -175,7 +159,9 @@ export function buildResults(
       }
       if (!ok) {
         const hint = STACK_STEPS.includes(step.id)
-          ? ` Check the stack with: ${GATE.stackHint(step.id)}`
+          ? typeof GATE.stackHint === 'function'
+            ? ` Check the stack with: ${GATE.stackHint(step.id)}`
+            : ` Rerun this step alone: ${step.cmd}`
           : ` Rerun this step alone: ${step.cmd}`;
         failures.push({
           id: step.id,
@@ -277,7 +263,7 @@ export const runInShell = (
     {
       cwd: ROOT,
       stdio: ['ignore', 'inherit', 'inherit'],
-      env: { ...process.env, VERIFY_TICKET_PID: String(process.pid) },
+      env: { ...commandEnv(), VERIFY_TICKET_PID: String(process.pid) },
     },
   );
   const timedOut = existsSync(marker);

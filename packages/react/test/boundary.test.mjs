@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { importsOf } from '../../engine/checks/surface.mjs';
+import { importsOf } from '../../../test/imports.mjs';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const all = readdirSync(DIR).filter((f) => f.endsWith('.mjs'));

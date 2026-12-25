@@ -14,12 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { bin, gateProject } from "./mutations/__tests__/gate-project.mjs";
+import { bin, gateProject } from "./gate-project.mjs";
 import { CONFIG_URL, enterScratchProject } from "./scratch-project.mjs";
 
 const leave = enterScratchProject();
 after(leave);
-const { HISTORY_MAX, appendHistory, historyEntry, seedHistory } = await import(
+const { HISTORY_MAX, appendHistory, historyEntry } = await import(
   "../ledger.mjs"
 );
 const { buildReceipt } = await import("../receipt.mjs");
@@ -64,7 +64,7 @@ export default defineGate({
 });
 `;
 const redProject = () => {
-  const p = gateProject({ config: RED, registry: null });
+  const p = gateProject({ config: RED });
   p.put("src/new.txt", "x\n");
   return p;
 };
@@ -89,13 +89,6 @@ test("VH-2 a non-green receipt appends nothing and creates no file", () => {
   });
 });
 
-test("VH-3 an oversize green receipt appends nothing", () => {
-  const file = join(tmp(), "h.jsonl");
-  assert.equal(appendHistory(file, greenReceipt(1, { oversize: true })), false);
-  assert.equal(existsSync(file), false);
-  assert.equal(appendHistory(file, greenReceipt(1, { oversize: false })), true);
-});
-
 test("VH-4 the 51st append leaves the newest 50", () => {
   const file = join(tmp(), "h.jsonl");
   for (let i = 1; i <= HISTORY_MAX + 1; i++)
@@ -107,52 +100,14 @@ test("VH-4 the 51st append leaves the newest 50", () => {
   assert.equal(out.at(-1).ranAt, `run-${HISTORY_MAX + 1}`);
 });
 
-test("VH-6 a receipt with a skipped result is not green for the history, appended or seeded", () => {
+test("VH-6 a receipt with a skipped result is not green for the history", () => {
   const dir = tmp();
   const skipped = greenReceipt(1, {
     results: [{ id: "a", status: "skipped" }],
   });
   assert.equal(historyEntry(skipped), null);
   assert.equal(appendHistory(join(dir, "a.jsonl"), skipped), false);
-  const receipt = join(dir, "receipt.json");
-  const seeded = join(dir, "s.jsonl");
-  writeFileSync(receipt, JSON.stringify(skipped));
-  assert.equal(seedHistory(seeded, receipt), false);
-  assert.equal(seedHistory(seeded, join(dir, "missing.json")), false);
-  writeFileSync(receipt, "not json");
-  assert.equal(seedHistory(seeded, receipt), false);
-  assert.equal(existsSync(seeded), false);
   assert.equal(existsSync(join(dir, "a.jsonl")), false);
-});
-
-test("VH-7 a red run seeds the previous green receipt into the history and appends nothing", () => {
-  const p = redProject();
-  mkdirSync(join(p.dir, ".turbo"), { recursive: true });
-  writeFileSync(
-    join(p.dir, ".turbo", "ticket-verify.json"),
-    JSON.stringify(greenReceipt(9)),
-  );
-  const r = bin(p.dir, ["verify"]);
-  assert.equal(r.status, 1, r.out);
-  assert.deepEqual(
-    lines(join(p.dir, ".turbo", "ticket-verify-history.jsonl")).map((l) =>
-      JSON.parse(l),
-    ),
-    [{ treeHash: "hash-9", ranAt: "run-9" }],
-  );
-});
-
-test("VT-1 the receipt records oversize only for the oversize level", () => {
-  const base = { treeHash: "t", ranAt: "now", ok: true, results: [] };
-  const big = buildReceipt({
-    ...base,
-    size: { lines: 1501, level: "oversize", warn: 800, oversize: 1500 },
-  });
-  assert.equal(big.oversize, true);
-  assert.deepEqual(big.size, { lines: 1501, level: "oversize" });
-  const warn = buildReceipt({ ...base, size: { lines: 900, level: "warn" } });
-  assert.equal(warn.oversize, false);
-  assert.deepEqual(warn.size, { lines: 900, level: "warn" });
 });
 
 test("VT-F1 buildResults returns failures only for failed steps, with their output", () => {
