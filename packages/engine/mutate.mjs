@@ -82,6 +82,26 @@ function problemOf(entry) {
   return problem ? `${problem} in ${entry.file}` : null;
 }
 
+/**
+ * The lines [{ from, to }] of the tests that a name filter in `cmd` selects (`-t 'adds'`, `-g`, `--grep=`,
+ * `--test-name-pattern=`): from the line that holds the name to the next line indented no deeper that opens
+ * something. [] when `cmd` has no filter or the file does not hold its text, so the whole file counts.
+ */
+export function testBlocks(text, cmd) {
+  const name = /\s(?:-t|-g|--grep|--testNamePattern|--test-name-pattern)[\s=]+(?:'([^']+)'|"([^"]+)")/.exec(cmd);
+  const wanted = (name?.[1] ?? name?.[2] ?? '').replace(/^\^/, '').trim();
+  if (!wanted) return [];
+  const lines = text.split('\n');
+  const indent = (line) => line.search(/\S/);
+  return lines.flatMap((line, i) => {
+    if (!line.includes(wanted) || /^\s*(\/\/|\*)/.test(line)) return [];
+    // The name may sit on its own line, below the `test(` that opens it.
+    const open = /^\s*['"`]/.test(line) ? i - 1 : i;
+    const next = lines.findIndex((l, j) => j > i && /^\s*[a-z]/i.test(l) && indent(l) <= indent(lines[open]));
+    return [{ from: open + 1, to: next < 0 ? lines.length : next }];
+  });
+}
+
 /** The ids whose code, test or entry this branch changed since `base`. */
 function changedIds(registry, base) {
   const git = (...args) =>
@@ -114,8 +134,13 @@ function changedIds(registry, base) {
   };
   const isTest = (e) => (path) =>
     path === e.testFile || String(e.test).split(/[\s'"]+/).some((w) => w.includes('.') && `/${path}`.endsWith(`/${w.replace(/^\.\//, '')}`));
+  const testTouched = (e) => (path) => {
+    if (!isTest(e)(path) || !existsSync(join(ROOT, path))) return isTest(e)(path);
+    const blocks = testBlocks(read(path), e.test);
+    return !blocks.length || before(path) === null || hunksOf(path).some((h) => blocks.some((b) => h.from <= b.to && h.to >= b.from));
+  };
   const touched = ([id, e]) => {
-    if ([...changed].some(isTest(e))) return true;
+    if ([...changed].some(testTouched(e))) return true;
     if (changed.has(e.source)) {
       const { source, ...now } = e;
       const old = before(source) && JSON.parse(before(source))[id];

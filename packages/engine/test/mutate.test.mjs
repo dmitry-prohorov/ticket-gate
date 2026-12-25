@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { defineGate } from '../config.mjs';
+import { testBlocks } from '../mutate.mjs';
 import { BIN, CONFIG_URL, bin, gateProject } from './gate-project.mjs';
 
 const CODE = `export const check = (n) => {
@@ -53,6 +54,32 @@ test('MU-1b entries in subfolders are read; the source names the file', () => {
   assert.equal(r.status, 1);
   assert.match(r.out, /1 mutation\(s\) no longer apply/);
   assert.match(r.out, /T-9\/deep \(mutations\/src\/deep\/guard\.json\)/);
+});
+
+test('MU-1c a name filter narrows the test to its own block', () => {
+  const text = [
+    "import { test } from 'node:test';",       // 1
+    "describe('CART', () => {",                // 2
+    "  test('C-1 adds', () => {",              // 3
+    '    check(1);',                           // 4
+    '  });',                                   // 5
+    '',                                        // 6
+    '  test(',                                 // 7
+    "    'C-2 a long name',",                  // 8
+    '    () => {',                             // 9
+    '      check(2);',                         // 10
+    '    },',                                  // 11
+    '  );',                                    // 12
+    '});',                                     // 13
+    "test('last', () => {",                    // 14
+    '});',                                     // 15
+  ].join('\n');
+  assert.deepEqual(testBlocks(text, "vitest run -t 'C-1 '"), [{ from: 3, to: 6 }]);
+  assert.deepEqual(testBlocks(text, 'playwright test a.spec.ts -g "C-2"'), [{ from: 7, to: 13 }]);
+  assert.deepEqual(testBlocks(text, "node --test --test-name-pattern='^CART' a"), [{ from: 2, to: 13 }]);
+  assert.deepEqual(testBlocks(text, "vitest run -t 'last'"), [{ from: 14, to: 15 }]);
+  assert.deepEqual(testBlocks(text, 'vitest run a.test.ts'), [], 'no filter');
+  assert.deepEqual(testBlocks(text, "vitest run -t 'C-9'"), [], 'a name the file does not hold');
 });
 
 test('MU-2 an entry that no longer applies is an error before anything runs; --check only looks', () => {
@@ -109,6 +136,15 @@ test('MU-4 --changed selects by the changed lines, the test, and the entry itsel
   p.put('test/other.sh', 'grep -q "other = 1" src/guard.mjs # same\n');
   assert.deepEqual(ran(), ['other'], 'the changed test is named in its command');
   p.git('checkout', '-q', '--', 'test/other.sh');
+  p.put('t2.mjs', "test('A-1 x', () => {\n  one();\n});\ntest('A-2 y', () => {\n  two();\n});\n");
+  const named = (n) => ({ ...NEG, test: `node t2.mjs -t 'A-${n} '` });
+  p.put('mutations/named.json', JSON.stringify({ one: named(1), two: named(2) }));
+  p.git('add', '-A');
+  p.git('commit', '-qm', 'named tests');
+  p.put('t2.mjs', readFileSync(join(p.dir, 't2.mjs'), 'utf8').replace('two()', 'three()'));
+  assert.deepEqual([...mutate(p, '--changed=HEAD').out.matchAll(/^(?:killed|SURVIVED|ERROR) +(\S+):/gm)].map((m) => m[1]), ['two'], 'only the entry whose test block changed');
+  p.git('checkout', '-q', '--', 't2.mjs');
+  p.git('rm', '-q', 'mutations/named.json');
   p.put('mutations/new.json', JSON.stringify({ fresh: NEG, later: { ...NEG, test: `: slow; ${NEG.test}` } }));
   const r = mutate(p, '--changed');
   assert.match(r.out, /1 left to --all by mutations\.defer: later/);

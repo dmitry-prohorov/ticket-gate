@@ -211,7 +211,8 @@ mutations: {
 
 `ticket-gate mutate CART-3` proves each test green, puts the defect in, expects red, and puts the file back (after Ctrl-C
 too; a killed run is cleaned up by the next `mutate` or `verify`). `find` must occur exactly once; `--check` only tests that.
-`--changed[=REF]` takes the entries whose code, test or text the branch changed. As a step:
+`--changed[=REF]` takes the entries whose code, test or text the branch changed; a name filter in `test`
+(`-t`, `-g`, `--grep`, `--test-name-pattern`) narrows the test to its own block of the file. As a step:
 `{ id: 'mutate', when: ['src/**', 'mutations/**'], cmd: ({ all }) => 'ticket-gate mutate ' + (all ? '--all' : '--changed') }`.
 Do not edit or verify in the same checkout while it runs.
 
