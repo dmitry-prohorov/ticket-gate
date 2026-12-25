@@ -20,6 +20,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 const ENV_DENYLIST = 'TICKET_GATE_DENYLIST';
 const NOREPLY = /@users\.noreply\.github\.com$/i;
+// GitHub's own address: the committer of a merge made with its button.
+const GITHUB_COMMITTER = /^noreply@github\.com$/i;
 // A suffix after a reserved domain (`a@example.com.dev`) is still nobody's address.
 const EMAIL_OK = [/@example\.(com|org|net)(\.[a-z][a-z0-9]*)?$/i, /@test\.com$/i, NOREPLY];
 // The trailer address agents add to commit messages; allowed in messages only.
@@ -244,7 +246,7 @@ function main() {
       ['author', ae],
       ['committer', ce],
     ])
-      if (!NOREPLY.test(email))
+      if (!NOREPLY.test(email) && !(who === 'committer' && GITHUB_COMMITTER.test(email)))
         add('R6', `${where}:commit-${who}`, 'commit email is not a users.noreply.github.com address');
     for (const name of [an, cn]) {
       const n = denyHit(name);

@@ -140,6 +140,9 @@ test('INFRA-47 5-8d non-noreply email and author fail R6, a@example.com passes',
   assert.match(r.out, /^R6 [0-9a-f]{7}:commit-author /m);
   const asCommitter = mkRepo({ 'a.txt': 'clean\n' }, { GIT_COMMITTER_EMAIL: corpMail() });
   assert.match(run(['--repo', asCommitter]).out, /^R6 [0-9a-f]{7}:commit-committer /m);
+  const github = `noreply${'@'}github.com`;
+  assert.equal(run(['--repo', mkRepo({ 'a.txt': 'clean\n' }, { GIT_COMMITTER_EMAIL: github })]).code, 0, 'GitHub commits its own merges');
+  assert.match(run(['--repo', mkRepo({ 'a.txt': 'clean\n' }, { GIT_AUTHOR_EMAIL: github })]).out, /^R6 [0-9a-f]{7}:commit-author /m);
   const fine = mkRepo({ 'a.txt': `a${'@'}example.com, b${'@'}test.com, c${'@'}users.noreply.github.com, pnpm${'@'}10.0.0\n` });
   assert.equal(run(['--repo', fine]).code, 0);
   const suffix = mkRepo({ 'a.txt': `dev${'@'}example.com.devsbx\n` });
