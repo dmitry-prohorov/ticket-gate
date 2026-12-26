@@ -3,7 +3,7 @@
 Local Supabase stack handling for `@ticket-gate/engine`, for projects on Supabase and Next.js.
 
 ```sh
-npm install --save-exact --save-dev @ticket-gate/engine@0.1.0-rc.1 @ticket-gate/supabase-next@0.1.0-rc.1
+npm install --save-exact --save-dev @ticket-gate/engine @ticket-gate/supabase-next
 ```
 
 ```js

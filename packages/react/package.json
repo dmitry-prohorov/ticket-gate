@@ -1,6 +1,6 @@
 {
   "name": "@ticket-gate/react",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0",
   "description": "The React Compiler bailout ratchet for @ticket-gate/engine.",
   "license": "Apache-2.0",
   "type": "module",
@@ -10,7 +10,7 @@
     "./*": "./*",
     "./package.json": "./package.json"
   },
-  "dependencies": { "@ticket-gate/engine": "0.1.0-rc.1" },
+  "dependencies": { "@ticket-gate/engine": "0.1.0" },
   "files": ["*", "!test"],
   "repository": {
     "type": "git",

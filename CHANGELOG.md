@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-The tool is about a third of its previous size. Removed, with no replacement unless one is named:
+## 0.1.0 - 2026-12-26
+
+The tool is about a third of the size of `0.1.0-rc.1`. Removed, with no replacement unless one is named:
 
 - **Mutation registry**: `mutations check|select`, the served and SQL harnesses, filing and field-order rules, `within`. `ticket-gate mutate` is now one small command with the same JSON entries: delete the `retired` ones, turn a `kind: "sql"` entry into a find/replace on its migration with `mutations.rebuild: [{ files, cmd: 'supabase db reset' }]`, and use `mutate --check` and `mutate --changed`.
 - **Nightly**: `nightly run|install|status`, the `nightly` key, `nightlyUnits`, the nightly payloads and suite runners. Run `ticket-gate verify --all` from cron, launchd or a CI schedule.

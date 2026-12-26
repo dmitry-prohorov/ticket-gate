@@ -1,6 +1,6 @@
 {
   "name": "@ticket-gate/supabase-next",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0",
   "description": "The Supabase and Next.js pack for @ticket-gate/engine: is the local stack up for the steps about to run?",
   "license": "Apache-2.0",
   "type": "module",
@@ -10,7 +10,7 @@
     "./*": "./*",
     "./package.json": "./package.json"
   },
-  "dependencies": { "@ticket-gate/engine": "0.1.0-rc.1" },
+  "dependencies": { "@ticket-gate/engine": "0.1.0" },
   "files": ["*", "!test"],
   "repository": {
     "type": "git",

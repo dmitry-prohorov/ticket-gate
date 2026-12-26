@@ -181,13 +181,13 @@ importers:
   packages/react:
     dependencies:
       '@ticket-gate/engine':
-        specifier: 0.1.0-rc.1
+        specifier: 0.1.0
         version: link:../engine
 
   packages/supabase-next:
     dependencies:
       '@ticket-gate/engine':
-        specifier: 0.1.0-rc.1
+        specifier: 0.1.0
         version: link:../engine
 
 packages:

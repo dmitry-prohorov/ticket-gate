@@ -26,9 +26,6 @@ npm install
 git checkout -b t-1
 ```
 
-Before the first release reaches npm, install the engine from a checkout of this repository instead:
-`npm install --save-dev --save-exact /path/to/ticket-gate/packages/engine`.
-
 Make a change, the way an agent working on ticket T-1 would:
 
 ```sh

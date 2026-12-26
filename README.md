@@ -10,7 +10,7 @@ A verification gate for coding agents. It runs the checks a change requires, rec
 tree, and stops an agent from declaring work done while that result is missing, stale or red. Your steps live in a
 `gate.config.mjs`; the engine knows nothing about your stack.
 
-Pre-release (`0.1.0-rc.1`): the configuration surface may still change before `0.1.0`.
+While the version is `0.x`, a minor release may change the configuration; the [changelog](CHANGELOG.md) says what to replace.
 
 ## How it works
 
@@ -32,7 +32,7 @@ Pre-release (`0.1.0-rc.1`): the configuration surface may still change before `0
 ## Set up
 
 ```sh
-npm install --save-exact --save-dev @ticket-gate/engine@0.1.0-rc.1
+npm install --save-exact --save-dev @ticket-gate/engine
 ```
 
 Pin exact versions: the engine runs inside your agent's hooks, so a range would run unreviewed code there.
