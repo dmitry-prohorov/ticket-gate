@@ -226,9 +226,10 @@ test('INFRA-47 5-9e when versions and the entry already match it tags without an
 test('INFRA-47 5-9f --verify-tag rejects a mismatch', () => {
   const run = (args, cwd = REPO) =>
     spawnSync(process.execPath, [join(SCRIPTS, 'release.mjs'), ...args], { cwd, encoding: 'utf8' });
-  assert.equal(run(['--verify-tag', 'v0.1.0']).status, 1, 'manifests say the rc');
-  assert.equal(run(['--verify-tag', `v${NEW}`]).status, 0);
-  assert.equal(run(['--verify-tag', NEW]).status, 1, 'no leading v');
+  const { version } = JSON.parse(readFileSync(join(REPO, 'packages/engine/package.json'), 'utf8'));
+  assert.equal(run(['--verify-tag', 'v0.0.1']).status, 1, 'not the version of the manifests');
+  assert.equal(run(['--verify-tag', `v${version}`]).status, 0);
+  assert.equal(run(['--verify-tag', version]).status, 1, 'no leading v');
   assert.equal(run(['--verify-tag']).status, 2);
 
   for (const spec of [`^${NEW}`, `~${NEW}`, '0.0.9']) {

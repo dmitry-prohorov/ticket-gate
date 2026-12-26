@@ -8,15 +8,16 @@ import { test } from 'node:test';
 
 import { REPO, repoFiles } from './repo-files.mjs';
 
-const VERSION = '0.1.0-rc.1';
 const PACKAGES = ['engine', 'supabase-next', 'react'];
 // Built from parts: this file is a tracked .mjs, and 5-4a forbids the scope there.
 const SCOPE = '@ticket-' + 'gate/';
 
 const read = (rel) => readFileSync(join(REPO, rel), 'utf8');
 const manifest = (name) => JSON.parse(read(`packages/${name}/package.json`));
+// Not written here: a release would then fail its own publish run.
+const VERSION = manifest('engine').version;
 
-test('INFRA-47 5-3 manifests pin 0.1.0-rc.1 under Apache-2.0', () => {
+test('INFRA-47 5-3 manifests share one version under Apache-2.0', () => {
   for (const name of PACKAGES) {
     const m = manifest(name);
     assert.equal(m.name, `${SCOPE}${name}`);

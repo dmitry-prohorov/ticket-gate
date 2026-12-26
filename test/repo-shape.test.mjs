@@ -29,7 +29,7 @@ const FORBIDDEN = [
   [/^\.(claude|cursor|agents)\//, 'agent tooling is project material'],
   [/(^|\/)(AGENTS|MEMORY)\.md$/, 'agent memory is project material'],
   [/receipt[^/]*\.json$/, 'a receipt is a local verification artifact'],
-  [/^templates\//, 'no templates ship at rc.1 (FU251)'],
+  [/^templates\//, 'no templates ship (FU251)'],
   [/^\.github\/(?!workflows\/(publish|ci)\.yml$)/, 'publish.yml and ci.yml are the only workflows'],
 ];
 

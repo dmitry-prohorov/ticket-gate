@@ -5,7 +5,7 @@ A verification gate for coding agents: the `ticket-gate` command (`verify`, `rev
 No runtime dependencies; Node.js 22 or newer. The hooks make no network call and collect no telemetry.
 
 ```sh
-npm install --save-exact --save-dev @ticket-gate/engine@0.1.0-rc.1
+npm install --save-exact --save-dev @ticket-gate/engine
 ```
 
 - Setup and commands: https://github.com/dmitry-prohorov/ticket-gate#readme

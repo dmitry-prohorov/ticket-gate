@@ -8,6 +8,6 @@
     "verify": "ticket-gate verify"
   },
   "devDependencies": {
-    "@ticket-gate/engine": "0.1.0-rc.1"
+    "@ticket-gate/engine": "0.1.0"
   }
 }
